@@ -46,6 +46,8 @@ DEFAULTS = {
     "weight_sum_check": False,
     # 본문 글자 크기(%) — 기록·결과·입력 칸 글. 제목·버튼은 그대로(v0.31.2)
     "body_scale": 100,
+    # 화면 모드(v1.1.8): light 밝게 / dark 어둡게
+    "theme": "light",
     # v0.35 하이브리드 OCR: 그림 OCR 모델(ocr_vision.MODELS 중), 글자 보정 모델(빈칸이면 기본 글쓰기 모델),
     # 머리글 가림 비율, AI 단독 전체 전송 동의
     "ocr_ai_model": "qwen/qwen3-vl-235b-a22b-instruct",
@@ -103,6 +105,7 @@ def _normalize(cfg: dict) -> dict:
         cfg["body_scale"] = min(BODY_SCALE_MAX, max(BODY_SCALE_MIN, int(round(float(cfg.get("body_scale") or 100) / 5) * 5)))
     except (TypeError, ValueError):
         cfg["body_scale"] = 100
+    cfg["theme"] = "dark" if cfg.get("theme") == "dark" else "light"
     try:
         cfg["current_year"] = int(cfg.get("current_year") or 0)
     except (TypeError, ValueError):

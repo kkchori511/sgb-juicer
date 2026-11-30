@@ -5,6 +5,7 @@
 <title>생기부 착즙기</title>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
+<script>try { if (localStorage.getItem("sgb-theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}</script>
 </head>
 <body>
 <div class="app" id="app">
@@ -266,7 +267,7 @@
           <button type="button" class="tab-btn" data-stab="trait">🧩 행특 사전</button>
           <button type="button" class="tab-btn" data-stab="vocab">🔤 세특 어휘</button>
           <button type="button" class="tab-btn" data-stab="banned">🚫 기재 유의어</button>
-          <button type="button" class="tab-btn" data-stab="font">🔠 글자 크기</button>
+          <button type="button" class="tab-btn" data-stab="font">🖥️ 화면</button>
           <button type="button" class="tab-btn" data-stab="data">💾 백업·자료</button>
           <button type="button" class="tab-btn" data-stab="about">ℹ️ 앱 정보</button>
           <button type="button" class="tab-btn" data-stab="suggest">📮 제안하기</button>
@@ -452,6 +453,14 @@
         </div>
 
         <div class="stab" data-stab-content="font" hidden>
+          <div class="card">
+            <div class="card-head"><h2>🌗 화면 모드</h2></div>
+            <p class="hint">바꾸면 바로 적용되고, 설정에 저장됩니다. 스캔 원본 그림은 어두운 화면에서도 흰 바탕 그대로 보입니다.</p>
+            <div class="ocr-modes theme-modes" id="themeModes">
+              <label class="ocr-mode"><input type="radio" name="theme" value="light"><span class="ocr-mode-text"><span class="ocr-mode-head"><b class="ocr-mode-name">☀️ 밝게</b><span class="ocr-mode-on">✓</span></span><span class="ocr-mode-desc">흰 바탕에 검은 글자</span></span></label>
+              <label class="ocr-mode"><input type="radio" name="theme" value="dark"><span class="ocr-mode-text"><span class="ocr-mode-head"><b class="ocr-mode-name">🌙 어둡게</b><span class="ocr-mode-on">✓</span></span><span class="ocr-mode-desc">어두운 바탕에 밝은 글자, 밤이나 오래 볼 때 눈이 덜 부심</span></span></label>
+            </div>
+          </div>
           <div class="card">
             <div class="card-head"><h2>🔠 글자 크기</h2></div>
             <p class="hint">기록 카드, AI 결과 상자, 최종안 / 기록 입력 칸처럼 <b>읽고 쓰는 본문 글</b>의 크기를 바꿉니다. 제목, 버튼, 메뉴, 학생 목록은 그대로입니다. 바꾸면 바로 적용되고, 설정에 저장됩니다.</p>

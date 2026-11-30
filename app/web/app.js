@@ -1898,7 +1898,7 @@
     if (name === 'trait') renderTraitDictSettings();
     if (name === 'vocab') renderVocabSettings();
     if (name === 'banned') renderBannedSettings();
-    if (name === 'font') renderFontSettings();
+    if (name === 'font') { renderThemeSettings(); renderFontSettings(); }
     if (name === 'suggest') $('diagText').value = diagInfo();
   }
   function renderSettings() {
@@ -1931,6 +1931,25 @@
     document.documentElement.style.setProperty('--bs', String(n / 100));
     window.dispatchEvent(new Event('sgb-fs'));
     return n;
+  }
+  // ---------- 화면 모드(v1.1.8, 밝게/어둡게): <html data-theme>, 다음 켤 때 깜빡이지 않게 localStorage에도 ----------
+  function applyTheme(t) {
+    const v = t === 'dark' ? 'dark' : 'light';
+    if (v === 'dark') document.documentElement.dataset.theme = 'dark'; else delete document.documentElement.dataset.theme;
+    try { localStorage.setItem('sgb-theme', v); } catch (e) { /* 저장소를 못 쓰면 설정 파일만 */ }
+    return v;
+  }
+  function renderThemeSettings() {
+    const box = $('themeModes');
+    if (!box) return;
+    box.querySelectorAll('input[name="theme"]').forEach((i) => { i.checked = i.value === (cfg.theme || 'light'); });
+    if (box.dataset.bound) return;
+    box.dataset.bound = '1';
+    box.addEventListener('change', (e) => {
+      if (e.target.name !== 'theme') return;
+      cfg.theme = applyTheme(e.target.value);
+      saveCfg({ theme: cfg.theme });
+    });
   }
   function renderFontSettings() {
     const r = $('fsRange');
@@ -9945,6 +9964,7 @@
     }
     setCollapsed(cfg.menu_collapsed);
     applyBodyScale(cfg.body_scale);
+    applyTheme(cfg.theme);
     fillSoon();
     bind();
     fillConfigInputs();
