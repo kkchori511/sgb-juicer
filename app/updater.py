@@ -59,9 +59,9 @@ INCOMPLETE = ("업데이트 안내를 모두 확인하지 못했습니다(인터
               "건너뛴 버전에 메뉴가 없어지거나 합쳐지는 변경이 있을 수 있으니, [변경 내용]이나 릴리스 페이지에서 확인한 뒤 진행하세요.")
 
 
-def warnings_between(latest_tag: str, latest_body: str, local: str = VERSION, max_pages: int = 10) -> tuple[str, bool]:
-    """지금 버전과 새 버전 사이(건너뛴 버전 포함)의 경고를 모은다. 반환: (경고 글, 끝까지 확인했는지).
-    릴리스 목록을 지금 버전보다 옛 릴리스가 나올 때까지 쪽마다 넘겨 본다. 중간에 못 읽으면 확인 못 함으로 본다."""
+def releases_between(latest_tag: str, latest_body: str, local: str = VERSION, max_pages: int = 10) -> tuple[dict, bool]:
+    """지금 버전과 새 버전 사이(건너뛴 버전 포함)의 릴리스 노트 {태그: 본문}. 반환: (노트, 끝까지 확인했는지).
+    릴리스 목록을 빈 쪽이 나올 때까지(최대 max_pages쪽) 넘겨 본다. 중간에 못 읽거나 끝까지 못 보면 확인 못 함으로 본다."""
     found, complete = {}, False
     try:
         for page in range(1, max_pages + 1):
@@ -78,21 +78,35 @@ def warnings_between(latest_tag: str, latest_body: str, local: str = VERSION, ma
                 tag = r.get("tag_name", "")
                 if r.get("draft") or r.get("prerelease") or not is_newer(tag, local) or is_newer(tag, latest_tag.lstrip("v")):
                     continue
-                w = warning_of(r.get("body") or "")
-                if w:
-                    found[tag] = w
-            # 목록은 최신순: 이 쪽에 지금 버전 이하가 있으면 그 아래는 볼 필요 없음
-            if any(parse_version(r.get("tag_name", "")) and not is_newer(r.get("tag_name", ""), local) for r in rows):
-                complete = True
-                break
+                found[tag] = r.get("body") or ""
+            # 목록 순서(게시 날짜)는 버전 순서와 다를 수 있어(옛 버전을 늦게 올린 경우) 버전으로 멈추지 않고 끝까지 본다(Codex 검토 7)
     except (requests.RequestException, ValueError):
         complete = False
-    w = warning_of(latest_body)
-    if w:
-        found[latest_tag] = w
-    order = sorted(found, key=parse_version)
-    text = found[order[0]] if len(order) == 1 else "\n\n".join(f"[{t}]\n{found[t]}" for t in order)
-    return text, complete
+    found[latest_tag] = latest_body or found.get(latest_tag, "")
+    return found, complete
+
+
+def warnings_of(found: dict) -> str:
+    ws = {t: warning_of(b) for t, b in found.items()}
+    order = [t for t in sorted(ws, key=parse_version) if ws[t]]
+    return ws[order[0]] if len(order) == 1 else "\n\n".join(f"[{t}]\n{ws[t]}" for t in order)
+
+
+def warnings_between(latest_tag: str, latest_body: str, local: str = VERSION, max_pages: int = 10) -> tuple[str, bool]:
+    """지금 버전과 새 버전 사이(건너뛴 버전 포함)의 경고를 모은다. 반환: (경고 글, 끝까지 확인했는지)."""
+    found, complete = releases_between(latest_tag, latest_body, local, max_pages)
+    return warnings_of(found), complete
+
+
+def clean_notes(body: str) -> str:
+    """화면에 보여 줄 릴리스 노트: GitHub 자동 줄(Full Changelog)은 뺀다."""
+    out = [ln for ln in (body or "").replace("\r", "").split("\n") if not ln.startswith("**Full Changelog")]
+    return "\n".join(out).strip()
+
+
+def notes_list(found: dict) -> list:
+    """업데이트 창에 보여 줄 노트(v1.1.10, 사용자 지정 2026-12-03): 건너뛴 버전까지 최신 것부터 [{version, notes}]."""
+    return [{"version": t.lstrip("v"), "notes": clean_notes(found[t])[:6000]} for t in sorted(found, key=parse_version, reverse=True) if clean_notes(found[t])]
 
 
 class UpdateError(Exception):
@@ -117,9 +131,9 @@ def can_apply() -> bool:
     return bool(getattr(sys, "frozen", False)) and os.name == "nt"
 
 
-def _warning_text(tag, body):
+def _warning_text(found, complete):
     """확인할 경고 글. 끝까지 확인하지 못했으면 그 사실도 경고로 넣어 '확인' 입력을 받는다(경고 없음과 구분)."""
-    text, complete = warnings_between(tag, body)
+    text = warnings_of(found)
     if complete:
         return text
     return INCOMPLETE + (f"\n\n{text}" if text else "")
@@ -144,12 +158,15 @@ def check() -> dict:
     sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
     if not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
         sha = ""
+    found, complete = releases_between(tag, data.get("body") or "")
     return {
         "ok": True,
         "available": True,
         "version": tag.lstrip("v"),
         "notes": (data.get("body") or "").strip()[:2000],
-        "warning": _warning_text(tag, data.get("body") or ""),
+        "notes_list": notes_list(found),  # 건너뛴 버전까지 바뀐 점(최신 것부터)
+        "notes_complete": complete,
+        "warning": _warning_text(found, complete),
         "confirm_word": CONFIRM_WORD,
         "url": asset.get("browser_download_url"),
         "size": asset.get("size"),

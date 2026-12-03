@@ -18,6 +18,12 @@ MODELS = [
     ("qwen/qwen3-vl-8b-instruct", "Qwen3 VL 8B (조금 싸고 빠름)"),
 ]
 DEFAULT_MODEL = MODELS[0][0]
+# v1.1.10: 세 번째 OCR 엔진(사용자 지정 2026-12-03). ZDR 엔드포인트가 있는 Google 모델만
+GEMINI_MODELS = [
+    ("google/gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite (기본, 쪽당 약 3원)"),
+    ("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite (조금 비쌈)"),
+]
+GEMINI_DEFAULT = GEMINI_MODELS[0][0]
 PROVIDER = {"data_collection": "deny", "zdr": True, "require_parameters": True}
 RENDER_WIDTH = 1400
 MAX_LINES = 400
@@ -55,7 +61,7 @@ class VisionError(Exception):
 
 
 def model_label(mid):
-    return dict(MODELS).get(mid, mid)
+    return dict(MODELS + GEMINI_MODELS).get(mid, mid)
 
 
 def render_png(pdf_path, page: int, mask: float = 0.0, width: int = RENDER_WIDTH, keep=None) -> bytes:

@@ -61,9 +61,7 @@ def test_api():
     ib.scan_store(bid, "ai", ai_page=(0, {**Q(qwen), "cost": 0}))
     ib.scan_store(bid, "ai", ai_page=(1, {**Q("둘째 쪽"), "cost": 0}))
     r = ok(api.inbox_scan_compare(bid, 0))
-    assert r["cmp"]["big"], r["cmp"]["ratio"]
-    # 차이별 [AI 제안]은 여전히 막힘, 크지 않은 쪽에서는 조합을 받지 않음
-    assert not api.inbox_scan_suggest(bid, 0)["ok"]
+    assert r["need"] and r["ratio"] < 0.8, r["ratio"]
     sent = []
 
     def fake_call(key, model, system, user, privacy_block=False, history=None):
@@ -74,12 +72,12 @@ def test_api():
     # 한꺼번에 조합하기용 표시: 통째로 검토 쪽에 글자 수, 조합 전에는 merged 없음
     sc = ib._scan(bid)[1]
     cnt = ib.scan_review_counts(sc)
-    assert cnt[0]["big"] and cnt[0]["left"] and not cnt[0]["merged"] and cnt[0]["chars"][0] > 0, cnt[0]
-    assert "merged" not in cnt[1]
+    assert cnt[0]["need"] and cnt[0]["left"] and not cnt[0]["merged"] and cnt[0]["chars"][0] > 0, cnt[0]
+    assert not cnt[1]["need"] and not cnt[1]["merged"]
     r = ok(api.inbox_scan_merge(bid, 0, "fix"))
     assert ib.scan_review_counts(ib._scan(bid)[1])[0]["merged"]  # 조합 글 있음 → 목록 표시가 바뀜
     model, system, user = sent[-1]
-    assert model == "fixm" and system.startswith(oc.MERGE_SYSTEM[:20])
+    assert model == "fixm" and system.startswith(oc.MERGE_SYSTEM[:20]) and "[CLOVA]" in user and "[Qwen]" in user
     assert "10301" not in user and "김가나" not in user and "○" in user  # 신원 지우고 보냄
     m = r["review"]["m"]
     assert m["text"].startswith("학번: 10301 이름: 김가나") and m["left"] == 0, m  # ○ 되돌림

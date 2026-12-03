@@ -197,17 +197,22 @@ def test_update_warning():
     pages = {1: [{"tag_name": "v9.0.3", "body": "## ⚠ 업데이트 전 꼭 읽기\n- 미래", "prerelease": True},
                  {"tag_name": "v9.0.2", "body": "## ⚠ 업데이트 전 꼭 읽기\n- B"}],
              2: [{"tag_name": "v9.0.1", "body": "## ⚠ 업데이트 전 꼭 읽기\n### 메뉴\n- A"},
-                 {"tag_name": "v0.1.0", "body": "## ⚠ 업데이트 전 꼭 읽기\n- 옛것"}]}
+                 {"tag_name": "v0.1.0", "body": "## ⚠ 업데이트 전 꼭 읽기\n- 옛것"}],
+             3: [{"tag_name": "v9.0.0", "body": "## ⚠ 업데이트 전 꼭 읽기\n- 늦게 올린 건너뛴 버전"}]}  # 목록 순서 ≠ 버전 순서(Codex 검토 7)
     old_get = updater.requests.get
     try:
         updater.requests.get = lambda url, **k: Res(pages.get(int(url.rsplit("page=", 1)[1]), []))
         w, complete = updater.warnings_between("v9.0.2", "## ⚠ 업데이트 전 꼭 읽기\n- B", local="0.17.0")
-        assert complete and w == "[v9.0.1]\n### 메뉴\n- A\n\n[v9.0.2]\n- B", w  # 둘째 쪽(건너뛴 버전)까지, 옛 버전·시험판 빼고
+        assert complete and w == "[v9.0.0]\n- 늦게 올린 건너뛴 버전\n\n[v9.0.1]\n### 메뉴\n- A\n\n[v9.0.2]\n- B", w  # 끝 쪽까지(옛 버전 뒤에 온 것도), 옛 버전·시험판 빼고
+        # 업데이트 창의 바뀐 점(v1.1.10): 건너뛴 버전까지 최신 것부터, 시험판·옛 버전 빼고
+        found, _ = updater.releases_between("v9.0.2", "## ⚠ 업데이트 전 꼭 읽기\n- B\n\n**Full Changelog**: x", local="0.17.0")
+        nl = updater.notes_list(found)
+        assert [x["version"] for x in nl] == ["9.0.2", "9.0.1", "9.0.0"] and "Full Changelog" not in nl[0]["notes"], nl
         # 목록을 못 읽으면 '확인 못 함' → 경고 없음과 구분해 입력을 받는다
         updater.requests.get = lambda url, **k: Res([], ok=False)
         w, complete = updater.warnings_between("v9.0.2", "", local="0.17.0")
         assert not complete and w == ""
-        assert updater._warning_text("v9.0.2", "").startswith(updater.INCOMPLETE[:20])
+        assert updater._warning_text({"v9.0.2": ""}, False).startswith(updater.INCOMPLETE[:20])
     finally:
         updater.requests.get = old_get
     # 경고가 있는 업데이트는 '확인'을 입력해야 진행

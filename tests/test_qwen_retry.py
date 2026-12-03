@@ -43,7 +43,7 @@ def test_retry():
     ib.scan_store(bid, "ai", ai_page=(0, {"error": "OpenRouter가 응답하지 않습니다", "sent": True}))
     ib.scan_store(bid, "ai", ai_page=(1, {"lines": [{"text": "둘째 쪽 글", "unreadable": False}], "figures": [], "cost": 0}))
     r = ok(api.inbox_scan_compare(bid, 0))
-    assert r["ai_error"] and r["ai"] is None
+    assert r["errors"].get("qwen") and r["texts"]["qwen"] is None
 
     sent = []
     ocr_vision.render_png = lambda pdf, i, mask: (sent.append((i, mask)) or b"png")
@@ -65,7 +65,7 @@ def test_retry():
 
     ocr_vision.read_page = good
     r = ok(api.inbox_scan_retry_ai(bid, 0))
-    assert r["ai"] == "첫 쪽 글" and not r["ai_error"] and r["retry_cost"] == 0.002, r
+    assert r["texts"]["qwen"] == "첫 쪽 글" and not r["errors"] and r["retry_cost"] == 0.002, r
     # 이미 읽은 쪽은 다시 보내지 않음
     r = api.inbox_scan_retry_ai(bid, 1)
     assert not r["ok"] and "이미 읽었습니다" in r["error"]
@@ -80,7 +80,7 @@ def test_retry():
     ocr_vision.read_page = late
     r = api.inbox_scan_retry_ai(bid, 0)
     assert not r["ok"] and "중지" in r["error"]
-    assert ok(api.inbox_scan_compare(bid, 0))["ai_error"] == "x"
+    assert ok(api.inbox_scan_compare(bid, 0))["errors"]["qwen"] == "x"
     openrouter.reset()
 
     # CLOVA만 읽은 묶음에서는 막힘

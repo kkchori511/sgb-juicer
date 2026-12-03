@@ -88,6 +88,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout (release notes)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: app/web/release_notes.md
+          sparse-checkout-cone-mode: false
+
       - name: Download executable
         uses: actions/download-artifact@v4
         with:
@@ -105,7 +111,8 @@ jobs:
           Copy-Item "dist/생기부착즙기.exe" "dist/SGB-Juicer.exe"
           gh release view "$env:RELEASE_TAG" --repo "$env:GH_REPO"
           if ($LASTEXITCODE -ne 0) {
-            gh release create "$env:RELEASE_TAG" --repo "$env:GH_REPO" --title "생기부 착즙기 $env:RELEASE_TAG" --generate-notes --verify-tag
+            # 노트는 앱에 함께 넣은 release_notes.md(업데이트 전 꼭 읽기 절 포함) — 자동 생성 노트로 경고가 빠지지 않게(v1.1.10 Codex 검토)
+            gh release create "$env:RELEASE_TAG" --repo "$env:GH_REPO" --title "생기부 착즙기 $env:RELEASE_TAG" --notes-file app/web/release_notes.md --verify-tag
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           gh release upload "$env:RELEASE_TAG" "dist/SGB-Juicer.exe#생기부착즙기.exe" --repo "$env:GH_REPO" --clobber

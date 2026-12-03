@@ -86,9 +86,9 @@ def test_grid_page_uses_qwen():
     for p in (0, 1):
         ib.scan_store(bid, "ai", ai_page=(p, {"lines": [{"text": "한문을 배우는 이유", "unreadable": False}], "figures": [], "cost": 0}))
     r = ok(api.inbox_scan_compare(bid, 0))
-    assert r["grid"] and r["review"]["page"] == "ai" and r["unreviewed"] == 0 and r["final"] == "한문을 배우는 이유", r
+    assert r["grid"] and r["pick"] == "qwen" and r["auto"] and r["unreviewed"] == 0 and r["final"] == "한문을 배우는 이유", r
     r = ok(api.inbox_scan_decide(bid, 0, {"all_clova": True}))
-    assert r["review"]["page"] == "clova" and r["final"] == "가 가 나 가", r["final"]
+    assert r["pick"] == "clova" and r["final"] == "가 가 나 가", r["final"]
     r = ok(api.inbox_scan_decide(bid, 0, {"reset": True}))
     assert r["final"] == "한문을 배우는 이유"
     # 조합: 원고지 쪽이면 CLOVA를 믿지 말라는 참고를 붙여 보냄

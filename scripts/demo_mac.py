@@ -90,7 +90,9 @@ _fake_ocr()
 
 def seed():
     api = Api()
-    ok(api.save_config({"openrouter_key": "sk-demo-not-real", "setup_done": True, "clova_url": "https://demo.invalid/general", "clova_secret": "demo-not-real"}), "설정")
+    # CLOVA 키는 넣지 않음(v1.1.10): 키가 없을 때 CLOVA가 꺼지는 화면을 보게. 데모 묶음의 CLOVA 결과는 미리 넣어 둔 것
+    ok(api.save_config({"openrouter_key": "sk-demo-not-real", "setup_done": True,
+                            "models": ["google/gemini-3.6-flash", "openai/gpt-5-mini", "", "", ""]}), "설정")  # v1.1.10: 기본 무료 모델 없음 → 데모용 모델
     year = time.localtime().tm_year if time.localtime().tm_mon >= 3 else time.localtime().tm_year - 1
     ok(api.create_year(year, "homeroom"), "학년도")
     hr = ok(api.add_group({"kind": "homeroom", "grade": 2, "class_no": 3}), "담임반")["id"]
@@ -243,6 +245,21 @@ def _demo_scan(api, hr, year):
             for p in range(len(pages)):
                 ib.scan_store(bs, "ai", ai_page=(p, {"lines": [{"text": "(시험용 Qwen 결과) 원고지 손글씨를 Qwen이 읽은 글이 여기에 옵니다.", "unreadable": False}], "figures": [], "cost": 0.0015, "provider": "(시험용)", "model": "qwen/qwen3-vl-235b-a22b-instruct"}))
     # 아직 읽지 않은 스캔 PDF 묶음: 파일 창 없이 '읽는 방식' 화면과 [OCR 시작](가짜 응답)을 볼 수 있게
+    # v1.1.10 엔진 둘(Gemini 기본 + Qwen): 비슷한 쪽은 바로, 많이 다른 쪽은 '확인 필요'
+    b5 = ok(api.inbox_create("Gemini+Qwen 비교 예시", hr, "career"), "Inbox")["id"]
+    ib.scan_set(b5, os.path.join(_FX, "dummy.pdf"), "GeminiQwen.pdf")
+    ib.scan_set_mode(b5, ["gemini", "qwen"], 1, 0.14, {"gemini": "google/gemini-3.1-flash-lite", "qwen": "qwen/qwen3-vl-235b-a22b-instruct"})
+    gl = lambda t, m: {**qline(t), "model": m}  # noqa: E731
+    ib.scan_store(b5, "gemini", ai_page=(0, gl("탐구 주제 빛의 세기와 광합성\n결과 빛이 셀수록 기포가 많았다", "google/gemini-3.1-flash-lite")))
+    ib.scan_store(b5, "gemini", ai_page=(1, gl("실험 과정 수조에 수초를 넣고 전등 거리를 바꿈\n측정 1분 동안 기포 수", "google/gemini-3.1-flash-lite")))
+    ib.scan_store(b5, "qwen", ai_page=(0, qline("탐구 주제 빛의 세기와 광합성\n결과 빛이 셀수록 기포가 많았다")))
+    ib.scan_store(b5, "qwen", ai_page=(1, qline("실험 과정 수초 전등\n거리 기포\n10cm 12")))
+    # 중지한 묶음: CLOVA+Gemini, 1쪽만 받음 → [남은 쪽 이어 읽기]·[받은 쪽까지만 쓰기]
+    b6 = ok(api.inbox_create("중지한 OCR 예시(받은 쪽까지만 쓰기)", hr, "career"), "Inbox")["id"]
+    ib.scan_set(b6, os.path.join(_FX, "dummy.pdf"), "중지한.pdf")
+    ib.scan_set_mode(b6, ["clova", "gemini"], 1, 0.14, {"gemini": "google/gemini-3.1-flash-lite"})
+    ib.scan_store(b6, "clova", pages={0: ocr.image_lines(clova["images"][0])})
+    ib.scan_store(b6, "gemini", ai_page=(0, gl("탐구 주제 빛 세기 광합성", "google/gemini-3.1-flash-lite")))
     b2 = ok(api.inbox_create("스캔 PDF(읽기 전 예시)", hr, "career"), "Inbox")["id"]
     ib.scan_set(b2, os.path.join(_FX, "dummy.pdf"), "스캔_더미학습지_2쪽.pdf")
 

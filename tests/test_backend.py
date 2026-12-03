@@ -7,9 +7,11 @@ from app.api import Api
 def test_all():
     # 설정
     c = config.load()
-    assert c["models"][0] == config.FREE_MODEL and c["privacy_block"] is False
+    assert c["models"][0] == "" and c["privacy_block"] is False  # v1.1.10: 무료 모델 기본값 없음
     config.save({"openrouter_key": "sk-test", "models": ["a"], "bogus": 1})
-    c = config.load(); assert c["models"] == ["a", "", "", ""] and "bogus" not in c
+    c = config.load(); assert c["models"] == ["a", "", "", "", ""] and "bogus" not in c  # 5칸(v1.1.10)
+    config.save({"models": ["a", "b", "c", "d"]}); assert config.load()["models"] == ["a", "b", "c", "d", ""]  # 예전 4칸 설정은 빈 5번 칸이 붙음
+    config.save({"default_model": 4}); assert config.load()["default_model"] == 4
     config.reset_keys(); assert config.load()["openrouter_key"] == ""
 
     api = Api()

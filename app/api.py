@@ -1911,7 +1911,7 @@ class Api:
             i = int(index)
         except (TypeError, ValueError):
             i = cfg["default_model"]
-        if not 0 <= i < 4:
+        if not 0 <= i < config.MODEL_SLOTS:
             i = cfg["default_model"]
         model = cfg["models"][i]
         if not model:
@@ -2996,6 +2996,8 @@ class Api:
         has_or = bool(cfg["openrouter_key"].strip())
         return {"ready": not missing or has_or, "clova": not missing, "openrouter": has_or, "missing": missing,
                 "ai_model": cfg["ocr_ai_model"], "ai_model_label": ocr_vision.model_label(cfg["ocr_ai_model"]),
+                "gemini_model": cfg["ocr_gemini_model"], "gemini_model_label": ocr_vision.model_label(cfg["ocr_gemini_model"]),
+                "vision_models": {"qwen": ocr_vision.MODELS, "gemini": ocr_vision.GEMINI_MODELS},
                 "mask": cfg["ocr_mask"], "consent": cfg["ocr_ai_consent"]}
 
     @safe
@@ -3017,16 +3019,24 @@ class Api:
 
     @safe
     def inbox_scan_ocr(self, bid, per, mode="clova", opts=None):
-        """백그라운드로 OCR. mode: clova | ai | hybrid. 이미 읽은 엔진·쪽은 다시 부르지 않는다(실패한 쪽만).
+        """백그라운드로 OCR. mode: 엔진 목록 1~2개(clova·qwen·gemini, 앞이 기본 — v1.1.10) 또는 예전 이름 clova|ai|hybrid.
+        이미 읽은 엔진·쪽은 다시 부르지 않는다(남은·실패한 쪽만). 받는 즉시 저장하므로 중지해도 받은 쪽은 남는다.
         진행은 ocr_progress(engine) / ocr_done / ocr_error / ocr_stopped 이벤트."""
+        from . import ocr_compare as OC
         self._editable()
         opts = opts or {}
-        mode = mode if mode in ("clova", "ai", "hybrid") else "clova"
+        if isinstance(mode, (list, tuple)):
+            if not mode or len(mode) > 2 or len(set(mode)) != len(mode) or any(e not in OC.ENGINES for e in mode):
+                raise db.DbError("읽을 엔진은 한 개나 두 개를 고르세요.")
+            es = list(mode)
+        else:
+            es = OC.engines_of({"mode": mode if mode in ("clova", "ai", "hybrid") else "clova"})
+        vis = [e for e in es if e != "clova"]
         cfg = config.load()
-        need_c, need_a = mode in ("clova", "hybrid"), mode in ("ai", "hybrid")
+        need_c = "clova" in es
         if need_c and not (cfg["clova_url"].strip() and cfg["clova_secret"].strip()):
             raise db.DbError("CLOVA OCR 키가 없습니다. 설정 > 연결·모델에서 Secret Key와 Invoke URL을 넣어 주세요.")
-        if need_a and not cfg["openrouter_key"].strip():
+        if vis and not cfg["openrouter_key"].strip():
             raise db.DbError("OpenRouter API 키가 없습니다. 설정 > 연결·모델에서 넣어 주세요.")
         ib = self._ib()
         b0 = ib.batch(bid)
@@ -3039,22 +3049,33 @@ class Api:
             mask = -1.0
         if not 0 <= mask <= 0.4:  # NaN도 여기서 걸림
             raise db.DbError("머리글 가림 비율이 올바르지 않습니다(0~40%).")
-        if need_a:
-            # 실제로 쓸 가림 값: 이미 보낸 쪽이 있으면 처음 값을 그대로 쓴다(scan_set_mode와 같은 규칙)
-            cur_ai = (b0["meta"].get("scan") or {}).get("ai") or {}
-            eff = float(cur_ai.get("mask") or 0) if any(cur_ai.get("pages") or []) else mask
-            if eff <= 0 and not cfg["ocr_ai_consent"]:
-                raise db.DbError("머리글을 가리지 않은 그림(이름·학번 포함)을 Qwen에 보내려면 먼저 전송에 동의해 주세요.")
+        # 실제로 쓸 가림 값(Codex 검토 1·3): 읽을 단을 바꾸면 그림 AI 결과가 지워져 요청한 값으로 새로 읽고,
+        # 아니면 이미 보낸 쪽의 값(엔진 공통)을 그대로 쓴다 — scan_set_cols·scan_set_mode와 같은 순서·규칙으로 미리 계산해 동의를 검사
+        sc0 = b0["meta"].get("scan") or {}
+        lk = OC.locked_mask(sc0)  # 이 묶음에서 이미 보낸 가림 비율(읽을 단을 바꿔도 유지, 2차 검토 1)
+        eff = lk if lk is not None else mask
+        if vis and eff <= 0 and not cfg["ocr_ai_consent"]:
+            raise db.DbError(f"머리글을 가리지 않은 그림(이름·학번 포함)을 {'·'.join(OC.LABEL[e] for e in vis)}에 보내려면 먼저 전송에 동의해 주세요.")
+        models = {"qwen": cfg["ocr_ai_model"], "gemini": cfg["ocr_gemini_model"]}
+        allowed = {"qwen": [m for m, _ in ocr_vision.MODELS], "gemini": [m for m, _ in ocr_vision.GEMINI_MODELS]}
+        for e, m in ((opts.get("models") or {}) if isinstance(opts.get("models"), dict) else {}).items():
+            if e in allowed and m in allowed[e]:
+                models[e] = m  # 읽는 화면에서 이번에 고른 모델(v1.1.10). 이미 보낸 쪽이 있으면 처음 모델 그대로
         with self._ai_lock:
             self._check_running()
+            st = ib.batch(bid).get("stage")
+            if st not in (None, "", "import"):  # 매칭 확정이 먼저 끝났으면 OCR로 묶음을 다시 바꾸지 않음(3차 검토 2)
+                raise db.DbError("이미 학생 매칭으로 넘어간 묶음입니다. 다시 읽으려면 [페이지 다시 묶기]로 돌아가 주세요.")
             if not self._busy.acquire(blocking=False):
                 raise db.DbError("다른 작업이 진행 중입니다.")
+            self._ocr_bid = int(bid)  # 작업권과 함께 등록 — 이때부터 이 묶음의 매칭 확정을 막음(2차 검토 2)
         try:
             if opts.get("cols") or opts.get("side"):  # 단 나누기·읽을 단 — 읽기 전에 정해 두면 받는 대로 그 배치로
                 cur = b["meta"].get("scan") or {}
                 ib.scan_set_cols(bid, opts.get("cols") or cur.get("cols") or "auto", opts.get("side") or cur.get("side") or "both")
-            sc = ib.scan_set_mode(bid, mode, per, mask if need_a else None, cfg["ocr_ai_model"] if need_a else None)
+            sc = ib.scan_set_mode(bid, es, per, mask if vis else None, {e: models[e] for e in vis})
         except Exception:
+            self._ocr_bid = None
             self._busy.release()
             raise
         self._ocr_stop.clear()
@@ -3062,9 +3083,11 @@ class Api:
         pdf = str(scan.pdf_path(year, bid))
         store_lock = threading.Lock()
         key = cfg["openrouter_key"].strip()
-        ai = sc.get("ai") or {}
-        model, amask = ai.get("model") or cfg["ocr_ai_model"], float(ai.get("mask") or 0)
-        todo = [i for i, x in enumerate(ai.get("pages") or []) if x is None or x.get("error")] if need_a else []
+        plan = {}  # 그림 AI 엔진마다 {"model", "mask", "todo"}
+        for e in vis:
+            ai = sc.get(OC.VSLOT[e]) or {}
+            plan[e] = {"model": ai.get("model") or models[e], "mask": float(ai.get("mask") or 0),
+                       "todo": [i for i, x in enumerate(ai.get("pages") or []) if x is None or x.get("error")]}
         cl = sc.get("clova") or [None] * int(sc.get("pages") or 0)
         todo_c = [i for i, x in enumerate(cl) if x is None or x.get("fail")] if need_c else []
         do_c = bool(todo_c)
@@ -3088,7 +3111,7 @@ class Api:
                 errs["clova"] = str(e)
 
         def keep_of(i):
-            """읽을 단이 한쪽이면 Qwen에도 그 단만 잘라 보낸다(자를 위치는 CLOVA가 찾은 경계, 없으면 가운데)."""
+            """읽을 단이 한쪽이면 그림 AI에도 그 단만 잘라 보낸다(자를 위치는 CLOVA가 찾은 경계, 없으면 가운데)."""
             from . import ocr_layout
             sc_now = Inbox(db.open_year(year)).batch(bid)["meta"].get("scan") or {}
             side = sc_now.get("side") or "both"
@@ -3097,20 +3120,31 @@ class Api:
             cl_now = sc_now.get("clova") or []
             return (side, ocr_layout.cut_frac(cl_now[i] if i < len(cl_now) else None))
 
-        def run_ai():
+        def run_vision(eng):
             from concurrent.futures import ThreadPoolExecutor
 
+            pl = plan[eng]
             fatal = {}
             done = [0]
+
+            def save(i, res):
+                for k in range(2):  # 받는 즉시 저장 — 한 번 실패하면 받은 답으로 한 번 더(다시 요청해 비용이 들지 않게)
+                    try:
+                        store(eng, ai_page=(i, res))
+                        return
+                    except Exception as e:  # 저장 실패를 '완료'로 숨기지 않음(2차 검토 3)
+                        if k:
+                            updater.log(f"OCR 결과 저장 실패({OC.LABEL[eng]} {i + 1}쪽): {e}")
+                            errs.setdefault("store", []).append(f"{OC.LABEL[eng]} {i + 1}쪽")
 
             def one(i):
                 if self._ocr_stop.is_set():
                     return
                 if fatal:
-                    store("ai", ai_page=(i, {"error": fatal["msg"], "sent": False}))
+                    save(i, {"error": fatal["msg"], "sent": False})
                     return
                 try:
-                    res = ocr_vision.read_page(key, model, ocr_vision.render_png(pdf, i, amask, **({"keep": kp} if (kp := keep_of(i)) else {})))
+                    res = ocr_vision.read_page(key, pl["model"], ocr_vision.render_png(pdf, i, pl["mask"], **({"keep": kp} if (kp := keep_of(i)) else {})))
                     res = {k: res[k] for k in ("lines", "figures", "cost", "provider", "model")}
                 except ocr_vision.VisionError as e:
                     if e.code in ("key", "balance", "provider"):
@@ -3118,61 +3152,90 @@ class Api:
                     res = {"error": str(e), "sent": True}
                 except Exception as e:  # 그림 만들기 실패 등
                     res = {"error": f"이 쪽을 읽지 못했습니다({e.__class__.__name__}).", "sent": False}
-                store("ai", ai_page=(i, res))
+                save(i, res)
                 done[0] += 1
-                self._emit({"type": "ocr_progress", "engine": "ai", "bid": int(bid), "done": done[0], "total": len(todo), "pages": len(todo)})
+                self._emit({"type": "ocr_progress", "engine": eng, "bid": int(bid), "done": done[0], "total": len(pl["todo"]), "pages": len(pl["todo"])})
 
-            store("ai", ai_meta={"model": model, "mask": amask, "prompt_version": ocr_vision.PROMPT_VERSION})
-            # 중지해도 이미 보낸 쪽은 끝까지 받아 저장한다(이미 비용이 든 결과를 버리지 않음)
-            with ThreadPoolExecutor(max_workers=3) as ex:
-                list(ex.map(one, todo))
+            try:
+                store(eng, ai_meta={"model": pl["model"], "mask": pl["mask"], "prompt_version": ocr_vision.PROMPT_VERSION})
+                # 중지해도 이미 보낸 쪽은 끝까지 받아 저장한다(이미 비용이 든 결과를 버리지 않음)
+                with ThreadPoolExecutor(max_workers=3) as ex:
+                    list(ex.map(one, pl["todo"]))
+            except Exception as e:  # 엔진 설정 저장 등 작업 전체가 실패해도 '완료'로 보고하지 않음(3차 검토 3)
+                updater.log(f"OCR 작업 실패({OC.LABEL[eng]}): {e}")
+                errs.setdefault("store", []).append(f"{OC.LABEL[eng]} 작업")
             if fatal:
-                errs["ai_fatal"] = fatal["msg"]
+                errs.setdefault("ai_fatal", f"{OC.LABEL[eng]}: {fatal['msg']}")
 
         def run():
             try:
                 ts = []
                 if do_c:
                     ts.append(threading.Thread(target=run_clova, daemon=True))
-                if todo:
-                    ts.append(threading.Thread(target=run_ai, daemon=True))
+                for e in vis:
+                    if plan[e]["todo"]:
+                        ts.append(threading.Thread(target=run_vision, args=(e,), daemon=True))
                 one_side = (sc.get("side") or "both") != "both"
-                if one_side and do_c and todo:  # 한쪽 단만: CLOVA로 경계를 찾은 뒤 Qwen(그 경계로 자름)
-                    for t in ts:
-                        t.start()
-                        t.join()
+                if one_side and do_c and len(ts) > 1:  # 한쪽 단만: CLOVA로 경계를 찾은 뒤 그림 AI(그 경계로 자름)
+                    ts[0].start()
+                    ts[0].join()
+                    rest = ts[1:]
                 else:
-                    for t in ts:
-                        t.start()
-                    for t in ts:
-                        t.join()
+                    rest = ts
+                for t in rest:
+                    t.start()
+                for t in rest:
+                    t.join()
                 sc2 = Inbox(db.open_year(year)).batch(bid)["meta"].get("scan") or {}
-                failed = sum(1 for x in ((sc2.get("ai") or {}).get("pages") or []) if x and x.get("error"))
+                vpages = lambda e: (sc2.get(OC.VSLOT[e]) or {}).get("pages") or []  # noqa: E731
+                failed = sum(1 for e in vis for x in vpages(e) if x and x.get("error"))
                 c_failed = sum(1 for x in (sc2.get("clova") or []) if x and x.get("fail"))
-                if errs.get("clova"):
-                    ok_ai = sum(1 for x in ((sc2.get("ai") or {}).get("pages") or []) if x and not x.get("error"))
-                    hint = (f"\n\nQwen은 {ok_ai}쪽을 읽어 두었습니다. 다시 [OCR 시작]을 누르면 CLOVA의 남은 쪽만 읽고, "
-                            "읽는 방식을 'Qwen만'으로 바꾸면 이미 받은 Qwen 결과로 바로 넘어갑니다(다시 보내지 않음).") if ok_ai else \
+                cost = round(sum(float((sc2.get(OC.VSLOT[e]) or {}).get("cost") or 0) for e in vis), 6)
+                if not (self._ocr_stop.is_set() or errs.get("stopped")):  # 받기로 한 쪽이 실제로 저장됐는지 마지막에 확인(3차 검토 3)
+                    for e in vis:
+                        ps = vpages(e)
+                        lost = [i for i in plan[e]["todo"] if i >= len(ps) or ps[i] is None]
+                        if lost:
+                            errs.setdefault("store", []).append(f"{OC.LABEL[e]} {', '.join(str(i + 1) for i in lost[:10])}쪽")
+                if errs.get("store"):
+                    self._emit({"type": "ocr_error", "bid": int(bid), "message": f"받은 결과를 저장하지 못한 쪽이 있습니다({', '.join(errs['store'][:10])}). "
+                                "자료 파일을 다른 프로그램이 쓰고 있지 않은지 확인한 뒤 [남은 쪽 읽기]로 그 쪽만 다시 읽어 주세요."})
+                elif errs.get("clova"):
+                    got = [f"{OC.LABEL[e]} {sum(1 for x in vpages(e) if x and not x.get('error'))}쪽" for e in vis]
+                    got = [g for g in got if not g.endswith(" 0쪽")]
+                    hint = (f"\n\n{', '.join(got)}을 읽어 두었습니다. 다시 [OCR 시작]을 누르면 CLOVA의 남은 쪽만 읽고, "
+                            "CLOVA를 빼고 고르면 이미 받은 결과로 바로 넘어갑니다(다시 보내지 않음).") if got else \
                         "\n\n다시 [OCR 시작]을 누르면 CLOVA가 아직 읽지 못한 쪽만 읽습니다."
                     self._emit({"type": "ocr_error", "bid": int(bid), "message": errs["clova"] + hint})
                 elif self._ocr_stop.is_set() or errs.get("stopped"):
                     self._emit({"type": "ocr_stopped", "bid": int(bid)})
                 else:
                     self._emit({"type": "ocr_done", "bid": int(bid), "pages": int(sc2.get("pages") or 0), "ai_failed": failed, "clova_failed": c_failed,
-                                "ai_message": errs.get("ai_fatal", ""), "ai_cost": (sc2.get("ai") or {}).get("cost") or 0})
+                                "ai_message": errs.get("ai_fatal", ""), "ai_cost": cost})
             except Exception as e:
                 self._emit({"type": "ocr_error", "bid": int(bid), "message": str(e)})
             finally:
+                self._ocr_bid = None
                 self._busy.release()
 
         threading.Thread(target=run, daemon=True).start()
-        return {"clova": do_c, "ai_pages": len(todo)}
+        return {"clova": do_c, "ai_pages": sum(len(plan[e]["todo"]) for e in vis), "engines": es,
+                "vision": {e: len(plan[e]["todo"]) for e in vis}}
+
+    @safe
+    def inbox_scan_use_partial(self, bid):
+        """[받은 쪽까지만 쓰기]: 중지한 OCR에서 받은 쪽만으로 페이지 묶기로 넘어간다(다시 부르지 않음)."""
+        self._editable()
+        with self._ai_lock:
+            if self._busy.locked():
+                raise db.DbError("OCR이 진행 중입니다. 끝난 뒤 다시 해 주세요.")
+        return self._ib().scan_use_partial(bid)
 
     @safe
     def inbox_scan_reset(self, bid, engine):
         """[OCR 다시 하기] — 저장한 결과를 지운다. 다음 실행 때 그 엔진을 다시 부른다(CLOVA는 과금될 수 있음)."""
         self._editable()
-        if engine not in ("clova", "ai", "all"):
+        if engine not in ("clova", "ai", "qwen", "gemini", "all"):
             raise db.DbError("알 수 없는 OCR 엔진입니다.")
         self._ib().scan_reset_engine(bid, engine)
         return {}
@@ -3187,40 +3250,9 @@ class Api:
         return self._ib().scan_decide(bid, page, data)
 
     @safe
-    def inbox_scan_suggest(self, bid, page):
-        """[AI 보정 제안 받기]: 차이 난 곳의 두 후보와 앞뒤 문맥만 글 AI에 보낸다(그림 없음, 이름·학번은 ○○).
-        모델은 설정의 'OCR 보정 모델'(빈칸이면 기본 모델). 제안은 미리 골라 두기만 하고 확정은 사람이."""
-        self._editable()
-        cfg = config.load()
-        if cfg["ocr_fix_model"]:
-            if not cfg["openrouter_key"].strip():
-                raise db.DbError("OpenRouter API 키가 없습니다. 설정에서 넣어 주세요.")
-            model = cfg["ocr_fix_model"]
-        else:
-            cfg, model = self._model(None)
-        ib = self._ib()
-        ib._scan_review_editable(bid)  # 매칭으로 넘어간 묶음이면 AI에 보내기 전에 멈춤
-        r = ib.scan_compare(bid, page)
-        cmp = r.get("cmp")
-        if not cmp or cmp["big"]:
-            raise db.DbError("이 쪽은 차이별 제안을 받을 수 없습니다(비교할 두 결과가 없거나 크게 다름).")
-        if not any(d["kind"] == "text" for d in cmp["diffs"]):
-            raise db.DbError("이 쪽에는 고를 차이가 없습니다.")
-        from . import ocr_compare
-        full = ib.scan_page_compare(bid, page)
-        user = ocr_compare.fix_user(full, ib.scan_scrubber(bid, full))
-        text, cost = self._call_ai(cfg["openrouter_key"].strip(), model, ocr_compare.FIX_SYSTEM, user, cfg["privacy_block"], extra=False)
-        sugg = ocr_compare.parse_fix(openrouter.parse_json_object(text), cmp["diffs"])
-        if not sugg:
-            raise db.DbError("AI 제안을 해석하지 못했습니다. 다시 시도하거나 설정에서 OCR 보정 모델을 바꿔 보세요.")
-        out = ib.scan_store_suggest(bid, page, sugg, cost)
-        out["suggest_cost"] = cost
-        return out
-
-    @safe
     def inbox_scan_merge(self, bid, page, model=None):
         """[두 결과 조합하기](통째로 검토 쪽): 두 OCR의 쪽 전체 글을 글 AI에 보내 한 편으로 합친다(그림 없음, 이름·학번은 ○○).
-        model: "fix"(설정의 OCR 보정 모델) 또는 모델 칸 번호(0~3). 돌아온 글의 ○는 원문 이름·학번으로 되돌리고,
+        model: "fix"(설정의 OCR 보정 모델) 또는 모델 칸 번호(0부터). 돌아온 글의 ○는 원문 이름·학번으로 되돌리고,
         두 글에 없는 낱말은 new로 알린다. 조합 글은 저장만 하고, 그 쪽 글로 쓰는 것은 사람이 고른다."""
         self._editable()
         cfg = config.load()
@@ -3232,14 +3264,13 @@ class Api:
             cfg, mid = self._model(None if model in (None, "", "fix") else model)
         ib = self._ib()
         ib._scan_review_editable(bid)  # 매칭으로 넘어간 묶음이면 AI에 보내기 전에 멈춤
-        r = ib.scan_compare(bid, page)
-        if not r.get("cmp") or not (r["cmp"]["big"] or r.get("grid")):
-            raise db.DbError("두 결과 조합하기는 두 결과가 크게 다른 쪽(통째로 검토)에서만 씁니다.")
         from . import ocr_compare
         full = ib.scan_page_compare(bid, page)
+        if not full:
+            raise db.DbError("두 결과 조합하기는 두 엔진이 모두 읽은 쪽에서만 씁니다.")
         scrub = ib.scan_scrubber(bid, full)
         a_s, b_s = scrub(full["a"]), scrub(full["b"])
-        user = ocr_compare.merge_user(a_s, b_s, bool(r.get("grid")))
+        user = ocr_compare.merge_user(a_s, b_s, bool(full.get("grid")), [ocr_compare.LABEL[e] for e in full["engines"]])
         text, cost = self._call_ai(cfg["openrouter_key"].strip(), mid, ocr_compare.MERGE_SYSTEM, user, cfg["privacy_block"], extra=False)
         merged = ocr_compare.nfc(str((openrouter.parse_json_object(text) or {}).get("text") or "")).strip()[:20000]
         if not merged:
@@ -3261,8 +3292,8 @@ class Api:
         return self._ib().scan_set_cols(bid, cols, side)
 
     @safe
-    def inbox_scan_retry_ai(self, bid, page):
-        """[이 쪽 다시 시도]: Qwen이 못 읽은(또는 결과가 없는) 한 쪽만 Qwen에 다시 보낸다(사용자 지정 2026-11-25).
+    def inbox_scan_retry_ai(self, bid, page, engine="qwen"):
+        """[이 쪽 다시 시도]: 그림 AI(Qwen·Gemini)가 못 읽은(또는 결과가 없는) 한 쪽만 그 엔진에 다시 보낸다(사용자 지정 2026-11-25).
         처음 보낸 가림 비율·모델을 그대로 쓰고, 다른 쪽은 보내지 않는다. [바로 중지] 뒤에 온 답은 저장하지 않는다."""
         self._editable()
         cfg = config.load()
@@ -3272,24 +3303,35 @@ class Api:
         ib = self._ib()
         ib._scan_review_editable(bid)
         _b, sc = ib._scan(bid)
-        if (sc.get("mode") or "clova") not in ("ai", "hybrid"):
-            raise db.DbError("Qwen으로 읽는 방식(하이브리드·Qwen만)에서만 다시 시도할 수 있습니다.")
+        from . import ocr_compare as OC
+        engine = OC.norm_pick(engine)
+        if engine not in OC.engines_of(sc) or engine == "clova":
+            raise db.DbError("이 묶음에서 그림 AI로 읽은 엔진에서만 다시 시도할 수 있습니다.")
+        name = OC.LABEL[engine]
         p = int(page)
         if not 0 <= p < int(sc.get("pages") or 0):
             raise db.DbError("없는 쪽입니다.")
-        ai = sc.get("ai") or {}
+        ai = sc.get(OC.VSLOT[engine]) or {}
         cur = (ai.get("pages") or [None] * (p + 1))[p] if ai.get("pages") else None
         if cur and not cur.get("error"):
-            raise db.DbError("이 쪽은 Qwen이 이미 읽었습니다.")
-        model = ai.get("model") or cfg["ocr_ai_model"]
+            raise db.DbError(f"이 쪽은 {name}이(가) 이미 읽었습니다.")
+        model = ai.get("model") or (cfg["ocr_gemini_model"] if engine == "gemini" else cfg["ocr_ai_model"])
         amask = float(ai.get("mask") or 0)
         if amask <= 0 and not cfg["ocr_ai_consent"]:
-            raise db.DbError("머리글을 가리지 않은 그림(이름·학번 포함)을 Qwen에 보내려면 먼저 전송에 동의해 주세요.")
+            raise db.DbError(f"머리글을 가리지 않은 그림(이름·학번 포함)을 {name}에 보내려면 먼저 전송에 동의해 주세요.")
         with self._ai_lock:
             self._check_running()
             if not self._busy.acquire(blocking=False):
                 raise db.DbError("다른 작업(OCR 등)이 진행 중입니다. 끝난 뒤 다시 해 주세요.")
+            self._ocr_bid = int(bid)  # 한 쪽 다시 시도 중에도 매칭 확정을 막음(2차 검토 2)
         try:
+            # 작업권을 얻은 뒤 다시 확인: 그사이 다른 다시 시도가 이 쪽을 읽었으면 또 보내지 않음(Codex 검토 5)
+            ib._scan_review_editable(bid)
+            _b, sc = ib._scan(bid)
+            cur = ((sc.get(OC.VSLOT[engine]) or {}).get("pages") or [None] * (p + 1))[p]
+            if cur and not cur.get("error"):
+                raise db.DbError(f"이 쪽은 {name}이(가) 이미 읽었습니다.")
+            skipped_before = set(sc.get("skipped") or [])
             year = config.load()["current_year"]
             from . import ocr_layout
             side = sc.get("side") or "both"
@@ -3302,15 +3344,18 @@ class Api:
             except ocr_vision.VisionError as e:
                 if openrouter.cancelled():
                     raise db.DbError("중지했습니다.")
-                ib.scan_store(bid, "ai", ai_page=(p, {"error": str(e), "sent": True}))
-                raise db.DbError(f"Qwen이 이 쪽을 다시 읽지 못했습니다: {e}")
+                ib.scan_store(bid, engine, ai_page=(p, {"error": str(e), "sent": True}))
+                raise db.DbError(f"{name}이(가) 이 쪽을 다시 읽지 못했습니다: {e}")
             if openrouter.cancelled():  # [바로 중지] 뒤에 도착한 답은 저장하지 않는다
                 raise db.DbError("중지했습니다. 이 쪽 결과는 저장하지 않았습니다.")
-            ib.scan_store(bid, "ai", ai_page=(p, res))
+            ib.scan_store(bid, engine, ai_page=(p, res))
         finally:
+            self._ocr_bid = None
             self._busy.release()
         out = ib.scan_compare(bid, p)
         out["retry_cost"] = res.get("cost") or 0
+        # [받은 쪽까지만 쓰기]로 자동으로 뺐던 쪽이 살아났으면 화면의 뺀 쪽 목록도 고치게 알림(Codex 검토 4)
+        out["unskipped"] = sorted(skipped_before - set(ib._scan(bid)[1].get("skipped") or []))
         return out
 
     @safe
@@ -3329,7 +3374,11 @@ class Api:
     @safe
     def inbox_scan_confirm(self, bid, starts, skipped):
         self._editable()
-        return {"count": self._ib().scan_confirm(bid, starts, skipped)}
+        # OCR이 도는 중에 매칭을 만들면 뒤늦게 저장된 글과 매칭 행이 어긋난다(Codex 검토 5) — 끝난 뒤에
+        with self._ai_lock:  # OCR 작업권 등록과 같은 잠금 안에서 검사하고 저장(검사 뒤 OCR이 끼어들지 못하게)
+            if getattr(self, "_ocr_bid", None) == int(bid):
+                raise db.DbError("이 묶음의 OCR이 아직 진행 중입니다. 끝난 뒤 [확정하고 매칭으로]를 눌러 주세요.")
+            return {"count": self._ib().scan_confirm(bid, starts, skipped)}
 
     @safe
     def inbox_page_image(self, bid, page):

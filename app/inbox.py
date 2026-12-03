@@ -578,10 +578,16 @@ class Inbox:
     # v0.35 하이브리드 OCR: 엔진별 원 결과(sc["clova"], sc["ai"])와 검토(sc["review"])로 sc["ocr"](최종 글)를 만든다.
     @_scan_locked
     def scan_store(self, bid, engine, pages=None, ai_page=None, ai_meta=None):
-        """engine='clova': pages(페이지별 image_lines) 통째 저장. engine='ai': ai_page=(번호, 결과 또는 {"error"}) 한 쪽씩."""
+        """engine='clova': pages(페이지별 image_lines) 통째 저장. 그림 AI(engine='qwen'·'gemini', 예전 이름 'ai'=Qwen):
+        ai_page=(번호, 결과 또는 {"error"}) 한 쪽씩 받는 즉시 저장(중지·실패해도 받은 것은 남음)."""
         b = self.batch(bid)
         meta = b["meta"]
         sc = meta.get("scan") or {}
+        ocr_compare.freeze_legacy(sc)
+        if engine == "clova":
+            ocr_compare.unfreeze(sc, (pages or {}).keys() if isinstance(pages, dict) else range(len(pages or [])))
+        elif ai_page is not None:
+            ocr_compare.unfreeze(sc, [ai_page[0]])  # 다시 읽은 쪽은 새 방식으로
         if engine == "clova":
             from . import ocr_layout
             cols, side = sc.get("cols") or "auto", sc.get("side") or "both"
@@ -595,7 +601,8 @@ class Inbox:
             else:
                 sc["clova"] = [lay(pg) for pg in (pages or [])]
         else:
-            ai = sc.get("ai") or {}
+            slot = ocr_compare.VSLOT[ocr_compare.norm_pick(engine)]
+            ai = sc.get(slot) or {}
             if ai_meta:
                 ai.update(ai_meta)
             ps = ai.get("pages") or [None] * int(sc.get("pages") or 0)
@@ -605,7 +612,9 @@ class Inbox:
                     ps[int(i)] = res
                     ai["cost"] = round(float(ai.get("cost") or 0) + float((res or {}).get("cost") or 0), 6)
             ai["pages"] = ps
-            sc["ai"] = ai
+            sc[slot] = ai
+            if ai_page is not None and (ai_page[1] or {}).get("sent", True) is not False and sc.get("vmask") is None:
+                sc["vmask"] = float(ai.get("mask") or 0)  # 이 묶음에서 그림 AI에 처음 보낸 가림 비율(엔진·읽을 단과 무관하게 고정)
         self._scan_refresh(sc)
         meta["scan"] = sc
         with self.d.tx() as c:
@@ -614,18 +623,18 @@ class Inbox:
 
     @staticmethod
     def scan_engines_done(sc):
-        mode = sc.get("mode") or "clova"
-        need_c = mode in ("clova", "hybrid")
-        need_a = mode in ("ai", "hybrid")
-        cl = sc.get("clova") or []
-        c_ok = not need_c or (bool(cl) and all(p is not None for p in cl))
-        ps = (sc.get("ai") or {}).get("pages") or []
-        a_ok = not need_a or (bool(ps) and all(p is not None for p in ps))
-        return c_ok and a_ok
+        """고른 엔진이 모든 쪽을 받았는지(실패한 쪽도 받은 것으로 침). 쪽을 하나도 못 받은 엔진이 있으면 False."""
+        n = int(sc.get("pages") or 0)
+        for e in ocr_compare.engines_of(sc):
+            ps = (sc.get("clova") or []) if e == "clova" else ((sc.get(ocr_compare.VSLOT[e]) or {}).get("pages") or [])
+            if not ps or len(ps) < n or any(p is None for p in ps):
+                return False
+        return True
 
     def _scan_refresh(self, sc):
         """엔진 결과가 다 모였으면 최종 글을 다시 만든다(처음 모였을 때 학생 나누기 기본값)."""
-        if not (sc.get("clova") or sc.get("ai")):
+        ocr_compare.freeze_legacy(sc)  # 예전 묶음은 고치기 전 글을 굳혀 둔다(Codex 검토 2)
+        if not (sc.get("clova") or sc.get("ai") or sc.get("gem")):
             # v0.34 이전 묶음(sc["ocr"]만 있음): 쪽 통째로 직접 고친 것만 반영, 원래 글은 ocr_orig에 둔다
             if sc.get("ocr") is None:
                 return
@@ -637,9 +646,47 @@ class Inbox:
         if not self.scan_engines_done(sc):
             return
         sc["ocr"] = ocr_compare.final_texts(sc)
+        back = [p for p in sc.get("auto_skip") or [] if any(ocr_compare.eng_ok(sc, e, p) for e in ocr_compare.engines_of(sc))]
+        if back:  # [받은 쪽까지만 쓰기]로 자동으로 뺀 쪽을 다시 읽었으면 되살림
+            sc["auto_skip"] = [p for p in sc["auto_skip"] if p not in back]
+            sc["skipped"] = [p for p in sc.get("skipped") or [] if p not in back]
         if sc.get("starts") is None:
             sc["starts"] = [g[0] for g in scan.default_groups(len(sc["ocr"]), sc.get("per") or 1)]
             sc["skipped"] = []
+
+    STOP_NOTE = "중지해서 읽지 않은 쪽입니다. [남은 쪽 읽기]로 이어 읽을 수 있습니다."
+
+    @_scan_locked
+    def scan_use_partial(self, bid):
+        """[받은 쪽까지만 쓰기](v1.1.10, 사용자 지정 2026-12-03): 중지·실패로 아직 받지 못한 쪽을 '읽지 않음'으로 채워
+        페이지 묶기로 넘어간다. 어느 엔진도 읽지 못한 쪽은 뺀 쪽으로. 나중에 [남은 쪽 읽기]로 그 쪽만 다시 읽을 수 있다."""
+        b = self._editable_batch(bid)
+        meta = b["meta"]
+        sc = meta.get("scan") or {}
+        n = int(sc.get("pages") or 0)
+        es = ocr_compare.engines_of(sc)
+        if not any(ocr_compare.eng_ok(sc, e, p) for e in es for p in range(n)):
+            raise DbError("아직 받은 쪽이 없습니다. [남은 쪽 이어 읽기]를 눌러 주세요.")
+        for e in es:
+            if e == "clova":
+                cl = list(sc.get("clova") or [None] * n)
+                cl += [None] * (n - len(cl))
+                sc["clova"] = [x if x is not None else {"lines": [], "w": 0, "h": 0, "fail": self.STOP_NOTE} for x in cl]
+            else:
+                slot = ocr_compare.VSLOT[e]
+                ai = sc.get(slot) or {}
+                ps = list(ai.get("pages") or [None] * n)
+                ps += [None] * (n - len(ps))
+                ai["pages"] = [x if x is not None else {"error": self.STOP_NOTE, "sent": False} for x in ps]
+                sc[slot] = ai
+        self._scan_refresh(sc)
+        none = [p for p in range(n) if not any(ocr_compare.eng_ok(sc, e, p) for e in es)]
+        sc["skipped"] = sorted(set(sc.get("skipped") or []) | set(none))
+        sc["auto_skip"] = none  # 나중에 다시 읽어 글이 생기면 자동으로 되살림(_scan_refresh)
+        meta["scan"] = sc
+        with self.d.tx() as c:
+            self._touch(c, bid, meta=json.dumps(meta, ensure_ascii=False))
+        return {"pages": n, "skipped": none}
 
     @_scan_locked
     def scan_reset_engine(self, bid, engine):
@@ -649,32 +696,48 @@ class Inbox:
         sc = meta.get("scan") or {}
         if engine in ("clova", "all"):
             sc["clova"] = None
-        if engine in ("ai", "all"):
-            sc["ai"] = None
+        for e, slot in ocr_compare.VSLOT.items():
+            if engine in (e, "all") or (engine == "ai" and e == "qwen"):
+                sc[slot] = None
         sc["review"] = {}
-        sc["ocr"] = None if engine == "all" or not (sc.get("clova") or sc.get("ai")) else sc.get("ocr")
+        sc["ocr"] = None if engine == "all" or not (sc.get("clova") or sc.get("ai") or sc.get("gem")) else sc.get("ocr")
         if engine == "all":
             sc["starts"], sc["skipped"] = None, []
+            sc.pop("vmask", None)
         meta["scan"] = sc
         with self.d.tx() as c:
             self._touch(c, bid, meta=json.dumps(meta, ensure_ascii=False))
 
     @_scan_locked
     def scan_set_mode(self, bid, mode, per, mask=None, model=None):
+        """mode: 엔진 목록(1~2개, 앞이 기본 — v1.1.10) 또는 예전 이름 clova|ai|hybrid.
+        model: 그림 AI 모델 — 문자열이면 Qwen, {"qwen": …, "gemini": …}이면 엔진마다."""
         b = self._editable_batch(bid)
         meta = b["meta"]
         sc = meta.get("scan") or {}
-        sc["mode"] = mode
+        es = ocr_compare.engines_of({"engines": mode} if isinstance(mode, (list, tuple)) else {"mode": mode})
+        if isinstance(mode, (list, tuple)) and (not mode or len(mode) > 2 or any(e not in ocr_compare.ENGINES for e in mode) or len(set(mode)) != len(mode)):
+            raise DbError("읽을 엔진은 한 개나 두 개를 고르세요.")
+        sc["engines"] = es
+        sc["mode"] = "hybrid" if len(es) == 2 else ("clova" if es == ["clova"] else "ai")  # 예전 화면·시험 호환
         sc["per"] = max(1, int(per or 1))
-        if mode in ("ai", "hybrid"):
-            ai = sc.get("ai") or {}
+        models = model if isinstance(model, dict) else ({"qwen": model} if model else {})
+        for e in es:
+            if e == "clova":
+                continue
+            slot = ocr_compare.VSLOT[e]
+            ai = sc.get(slot) or {}
             if not ai.get("pages"):
                 ai["pages"] = [None] * int(sc.get("pages") or 0)
-            if mask is not None and not any(ai["pages"]):
-                ai["mask"] = float(mask)  # 이미 보낸 쪽이 있으면 가림 비율은 바꾸지 않는다(비교 기준이 달라짐)
-            if model and not any(ai["pages"]):
-                ai["model"] = model
-            sc["ai"] = ai
+            if not any(ai["pages"]):
+                lk = ocr_compare.locked_mask(sc)  # 다른 그림 AI에 이미 보낸 쪽이 있으면 그 비율로(엔진 공통)
+                if lk is not None:
+                    ai["mask"] = lk
+                elif mask is not None:
+                    ai["mask"] = float(mask)  # 이미 보낸 쪽이 있으면 가림 비율은 바꾸지 않는다(비교 기준이 달라짐)
+            if models.get(e) and not any(ai["pages"]):
+                ai["model"] = models[e]
+            sc[slot] = ai
         self._scan_refresh(sc)  # 이미 받은 결과만으로 마칠 수 있으면 바로 최종 글(다시 부르지 않음, M2)
         meta["scan"] = sc
         with self.d.tx() as c:
@@ -694,20 +757,24 @@ class Inbox:
         b = self._scan_review_editable(bid)
         meta = b["meta"]
         sc = meta.get("scan") or {}
+        ocr_compare.freeze_legacy(sc)
         sc["cols"] = cols
         ai_reset = 0
         if side is not None and side != (sc.get("side") or "both"):
             sc["side"] = side
-            ai = sc.get("ai") or {}
-            ps = ai.get("pages") or []
-            ai_reset = sum(1 for x in ps if x)
+            for slot in ocr_compare.VSLOT.values():  # 그림 AI 엔진(Qwen·Gemini) 모두
+                ai = sc.get(slot) or {}
+                ps = ai.get("pages") or []
+                k = sum(1 for x in ps if x)
+                if k:
+                    ai_reset += k
+                    ai["pages"] = [None] * len(ps)
+                    sc[slot] = ai
             if ai_reset:
-                ai["pages"] = [None] * len(ps)
-                sc["ai"] = ai
-                for rv in (sc.get("review") or {}).values():  # Qwen과 비교해 고른 것·제안·조합 글은 더 이상 맞지 않음
+                for rv in (sc.get("review") or {}).values():  # 그림 AI와 비교해 고른 것·제안·조합 글은 더 이상 맞지 않음
                     for k in ("d", "s", "m"):
                         rv.pop(k, None)
-                    if rv.get("page") in ("ai", "clova"):
+                    if rv.get("page") in ("ai", *ocr_compare.ENGINES):
                         rv.pop("page", None)
         side = sc.get("side") or "both"
         changed = []
@@ -722,6 +789,7 @@ class Inbox:
             new.append(a)
         if sc.get("clova"):
             sc["clova"] = new
+        ocr_compare.unfreeze(sc, range(int(sc.get("pages") or 0)) if ai_reset else changed)  # 글이 바뀐 쪽만 새로 계산
         rv_all = sc.get("review") or {}
         for p in changed:
             rv = rv_all.get(str(p))
@@ -743,72 +811,67 @@ class Inbox:
         return b
 
     def scan_compare(self, bid, page):
-        """검토 창: 한 쪽의 두 결과와 차이·고른 것."""
+        """검토 창(v1.1.10): 한 쪽을 읽은 엔진(1~2개)의 쪽 전체 글을 나란히, 지금 쓰는 글과 고른 것."""
         b = self.batch(bid)
         sc = b["meta"].get("scan") or {}
         p = int(page)
         if not 0 <= p < int(sc.get("pages") or 0):
             raise DbError("없는 쪽입니다.")
-        cp = (sc.get("clova") or [None] * (p + 1))[p] if sc.get("clova") else None
-        ap = ((sc.get("ai") or {}).get("pages") or [None] * (p + 1))[p] if (sc.get("ai") or {}).get("pages") else None
-        rv = ocr_compare.effective_review(cp, (sc.get("review") or {}).get(str(p)) or {}) if ap and not ap.get("error") else (sc.get("review") or {}).get(str(p)) or {}
-        out = {"page": p, "mode": sc.get("mode") or "clova", "review": rv, "figs": rv.get("figs", True),
-               "clova": ocr.page_text(cp) if cp else None, "ai_error": (ap or {}).get("error") if ap else None,
-               "ai": ocr_vision.page_text(ap, False) if ap and not ap.get("error") else None,
-               "figures": (ap or {}).get("figures") or [], "final": (sc.get("ocr") or [""] * (p + 1))[p] if sc.get("ocr") else "",
-               "cmp": None, "w": (cp or {}).get("w") or 0, "h": (cp or {}).get("h") or 0, "unreviewed": 0,
-               "edited": rv.get("page") == "edit", "layout": (cp or {}).get("layout") or None, "grid": ocr_compare.is_grid(cp)}
-        if cp and ap and not ap.get("error") and not cp.get("fail"):
-            cmp = ocr_compare.compare(cp, ap, (sc.get("ai") or {}).get("mask") or 0)
-            out["cmp"] = {k: cmp[k] for k in ("ratio", "big", "diffs")}
-            out["unreviewed"] = ocr_compare.unreviewed(cmp, rv)
-        return out
+        ocr_compare.freeze_legacy(sc)  # 처음 열 때부터 굳힌 예전 글 기준으로 보여 줌(저장은 하지 않음, 2차 검토 5)
+        es = ocr_compare.engines_of(sc)
+        rv = (sc.get("review") or {}).get(str(p)) or {}
+        pk = ocr_compare.page_pick(sc, p)
+        cp = ocr_compare.eng_page(sc, "clova", p) if "clova" in es else None
+        vis = next((e for e in es if e != "clova" and ocr_compare.eng_ok(sc, e, p)), None)
+        vp = ocr_compare.eng_page(sc, vis, p) if vis else None
+        ratio = ocr_compare.pair_ratio(sc, p)
+        texts = {e: (ocr_compare.eng_text(sc, e, p, False) if ocr_compare.eng_ok(sc, e, p) else None) for e in es}
+        errors = {e: ocr_compare.eng_error(sc, e, p) or "이 쪽을 아직 받지 못했습니다(중지됨)." for e in es if not ocr_compare.eng_ok(sc, e, p)}
+        return {"page": p, "mode": sc.get("mode") or "clova", "engines": es, "labels": {e: ocr_compare.LABEL[e] for e in es},
+                "texts": texts, "errors": errors, "ratio": ratio, "need": ocr_compare.page_need(sc, p),
+                "pick": pk["pick"], "auto": pk["auto"], "review": {**rv, "page": ocr_compare.norm_pick(rv.get("page"))},
+                "figs": rv.get("figs", True), "figures": (vp or {}).get("figures") or [], "fig_engine": vis,
+                "final": (sc.get("ocr") or [""] * (p + 1))[p] if sc.get("ocr") else "",
+                "w": (cp or {}).get("w") or 0, "h": (cp or {}).get("h") or 0,
+                "edited": rv.get("page") == "edit", "layout": (cp or {}).get("layout") or None, "grid": ocr_compare.is_grid(cp),
+                "unreviewed": 1 if ocr_compare.page_need(sc, p) else 0}
 
     @_scan_locked
     def scan_decide(self, bid, page, data):
-        """data: {"d": {id: {"pick", "text"}|None}} 차이별, {"page": "clova"|"ai"|"edit"|None, "text"} 통째,
-        {"figs": bool} 그림 설명, {"all_ai": True} 이 쪽 차이 모두 AI 쪽, {"reset": True} 고른 것 모두 지우기."""
+        """data(v1.1.10): {"page": 엔진|"edit"|"merge"|None, "text"} 이 쪽 글 고르기, {"figs": bool} 그림 설명, {"reset": True} 고른 것 지우기.
+        예전 이름 {"all_clova": True}·{"all_ai": True}는 그 엔진(그림 AI는 이 묶음의 첫 그림 AI)을 고른 것으로."""
         b = self._scan_review_editable(bid)
         meta = b["meta"]
         sc = meta.get("scan") or {}
+        es = ocr_compare.engines_of(sc)
+        ocr_compare.freeze_legacy(sc)
         rv_all = sc.get("review") or {}
         rv = rv_all.get(str(int(page))) or {}
-        data = data or {}
+        data = dict(data or {})
+        if data.get("all_clova"):
+            data["page"] = "clova"
+        if data.get("all_ai"):
+            data["page"] = next((e for e in es if e != "clova"), "qwen")
         if data.get("reset"):
             rv = {"figs": rv.get("figs", True), **({"m": rv["m"]} if rv.get("m") else {})}  # 조합 글(비용 든 AI 결과)은 남김
-        if data.get("accept_suggest"):
-            dd = rv.get("d") or {}
-            for k, v in (rv.get("s") or {}).items():
-                dd[k] = {"pick": v["pick"]} if v["pick"] in ("clova", "ai") else {"pick": "edit", "text": v["text"]}
-            rv["d"] = dd
         if "figs" in data:
             rv["figs"] = bool(data["figs"])
         if "page" in data:
             rv.pop("src", None)
-            if data["page"] == "merge":  # [조합 글로 쓰기]: 직접 고친 글과 같은 자리에 넣어 이어서 고칠 수 있게
+            rv.pop("d", None)  # 예전 차이별 고르기는 쪽을 새로 고르면 버림
+            pg = ocr_compare.norm_pick(data["page"])
+            if pg == "merge":  # [조합 글로 쓰기]: 직접 고친 글과 같은 자리에 넣어 이어서 고칠 수 있게
                 if not (rv.get("m") or {}).get("text"):
                     raise DbError("조합 글이 없습니다. 먼저 [두 결과 조합하기]를 눌러 주세요.")
                 rv["page"], rv["text"], rv["src"] = "edit", rv["m"]["text"], "merge"
+            elif pg == "edit":
+                rv["page"], rv["text"] = "edit", str(data.get("text") or "")[:20000]
+            elif pg in es:
+                rv["page"] = pg
             else:
-                rv["page"] = data["page"] if data["page"] in ("clova", "ai", "edit") else None
-                if data["page"] == "edit":
-                    rv["text"] = str(data.get("text") or "")[:20000]
-        for flag, side in (("all_ai", "ai"), ("all_clova", "clova")):
-            if data.get(flag):  # [Qwen 선택]/[CLOVA 선택]: 이 쪽 모든 차이를 그쪽으로(검토 끝). 크게 다른 쪽은 통째로
-                cur = self.scan_compare(bid, page)
-                cmpd = cur.get("cmp") or {}
-                if cmpd.get("big") or cur.get("grid"):  # 원고지 쪽도 통째로(v1.1.9)
-                    rv["page"] = side
-                else:
-                    rv.pop("page", None) if rv.get("page") in ("clova", "ai") else None
-                    rv["d"] = {**(rv.get("d") or {}), **{d["id"]: {"pick": side} for d in cmpd.get("diffs") or [] if d["kind"] == "text"}}
-        for k, v in (data.get("d") or {}).items():
-            dd = rv.get("d") or {}
-            if v is None or (isinstance(v, dict) and v.get("pick") not in ("clova", "ai", "edit")):
-                dd.pop(k, None)
-            else:
-                dd[k] = {"pick": v["pick"], **({"text": str(v.get("text") or "")[:2000]} if v["pick"] == "edit" else {})}
-            rv["d"] = dd
+                rv.pop("page", None)
+        if data.get("reset") or "page" in data or "figs" in data:
+            rv["v2"] = True  # 이 쪽을 새로 정했으니 굳힌 예전 글 대신 새 방식으로(그림 설명 켜고 끄기도 실제 글에 반영되게, 2차 검토 5)
         rv_all[str(int(page))] = rv
         sc["review"] = rv_all
         self._scan_refresh(sc)
@@ -852,15 +915,14 @@ class Inbox:
         return self.scan_compare(bid, page)
 
     def scan_page_compare(self, bid, page):
-        """한 쪽의 전체 비교 결과(원문 포함, 화면에 보내지 않는 것)."""
+        """조합하기용: 두 엔진의 쪽 전체 글(그림 설명 빼고, 화면에 보내지 않는 것). {"a", "b", "engines", "grid"} 또는 None."""
         sc = self.batch(bid)["meta"].get("scan") or {}
         p = int(page)
-        cp = (sc.get("clova") or [None] * (p + 1))[p] if sc.get("clova") else None
-        ps = (sc.get("ai") or {}).get("pages") or []
-        ap = ps[p] if p < len(ps) else None
-        if not (cp and ap) or ap.get("error") or cp.get("fail"):
+        es = ocr_compare.engines_of(sc)
+        if len(es) < 2 or not all(ocr_compare.eng_ok(sc, e, p) for e in es):
             return None
-        return ocr_compare.compare(cp, ap, (sc.get("ai") or {}).get("mask") or 0)
+        return {"a": ocr_compare.eng_text(sc, es[0], p, False), "b": ocr_compare.eng_text(sc, es[1], p, False), "engines": es,
+                "grid": ocr_compare.is_grid(ocr_compare.eng_page(sc, "clova", p)) if "clova" in es else False}
 
     def scan_scrubber(self, bid, cmp):
         """보정 제안에 보낼 글의 신원 지우기: 이 담당 명렬의 이름·학번, 이 쪽에서 규칙으로 읽은 학번·이름(명렬 밖 이름 포함),
@@ -878,20 +940,23 @@ class Inbox:
         return lambda text: ocr_compare.redact(text, values, regexes)
 
     def scan_review_counts(self, sc):
-        """페이지별 남은 차이 수(하이브리드). 계산만 하고 저장하지 않는다."""
-        if not (sc.get("clova") and (sc.get("ai") or {}).get("pages")):
+        """페이지별 검토 상태(두 엔진일 때): need(확인 필요), ratio, pick(지금 쓰는 엔진), errors(실패한 엔진), merged·chars(조합용)."""
+        es = ocr_compare.engines_of(sc)
+        if len(es) < 2 or not sc.get("ocr"):
             return []
+        ocr_compare.freeze_legacy(sc)
         out = []
-        for p, (cp, ap) in enumerate(zip(sc["clova"], sc["ai"]["pages"])):
-            rv = ocr_compare.effective_review(cp, (sc.get("review") or {}).get(str(p)) or {})
-            if cp and ap and not ap.get("error") and not cp.get("fail"):
-                cmp = ocr_compare.compare(cp, ap, sc["ai"].get("mask") or 0)
-                one = {"left": ocr_compare.unreviewed(cmp, rv), "total": sum(1 for d in cmp["diffs"] if d["kind"] == "text"), "big": cmp["big"]}
-                if cmp["big"]:  # 한꺼번에 조합하기: 조합 글이 있는지, 예상 비용용 글자 수
-                    one.update(merged=bool(rv.get("m")), chars=[len(cmp.get("a") or ""), len(cmp.get("b") or "")])
-                out.append(one)
-            else:
-                out.append({"left": 0, "total": 0, "big": False, "ai_error": bool(ap and ap.get("error"))})
+        for p in range(int(sc.get("pages") or 0)):
+            rv = (sc.get("review") or {}).get(str(p)) or {}
+            pk = ocr_compare.page_pick(sc, p)
+            errs = [e for e in es if not ocr_compare.eng_ok(sc, e, p)]
+            ok = [e for e in es if e not in errs]
+            one = {"need": ocr_compare.page_need(sc, p), "ratio": ocr_compare.pair_ratio(sc, p), "pick": pk["pick"], "auto": pk["auto"],
+                   "errors": errs, "merged": bool(rv.get("m")),
+                   "chars": [len(ocr_compare.eng_text(sc, e, p, False)) for e in ok] if not errs else []}
+            one["picked_before"] = bool(rv.get("d") or rv.get("page"))  # 예전 글 중 사람이 고른 쪽인지(표시 구분)
+            one["left"] = 1 if one["need"] else 0  # 예전 이름(화면 호환)
+            out.append(one)
         return out
 
     def _scan(self, bid):
@@ -903,6 +968,7 @@ class Inbox:
 
     def scan_groups(self, bid, starts=None, skipped=None):
         b, sc = self._scan(bid)
+        ocr_compare.freeze_legacy(sc)
         texts = sc["ocr"]
         starts = sc["starts"] if starts is None else starts
         skipped = sc["skipped"] if skipped is None else skipped
@@ -910,15 +976,30 @@ class Inbox:
         out = []
         for i, g in enumerate(scan.groups_from_starts(len(texts), starts, skipped)):
             raw = "\n\n".join(texts[p] for p in g).strip()
-            no, name = scan.extract_ids(texts[g[0]], members)
+            # 머리글을 가려 보낸 그림 AI 글에는 학번·이름 줄이 없다 — 그런 쪽은 본문 숫자를 학번으로 잡아 지우지 않는다(2차 검토 4)
+            # 다만 가림이 모자라 '학번:'·'이름:'·'n학년 n반 n번' 라벨 줄이 남았으면 그 쪽은 평소처럼 지운다(3차 검토 1)
+            def _labelled(t):
+                head = "\n".join(scan._lines(t)[:scan.HEAD_LINES])
+                return bool(scan.RE_NO_LABEL.search(head) or scan.RE_NAME_LABEL.search(head) or scan.RE_GCN.search(head))
+            masked = {p for p in g if "clova" in ocr_compare.engines_of(sc) and float(ocr_compare.locked_mask(sc) or 0) > 0
+                      and ocr_compare.page_pick(sc, p)["pick"] in ocr_compare.VSLOT and not _labelled(texts[p])}
+            t_no, t_name = ("", "") if g[0] in masked else scan.extract_ids(texts[g[0]], members)  # 본문에서 지울 값: 쓰는 글에 있는 것만
+            no, name = t_no, t_name
+            if not (no and name) and "clova" in ocr_compare.engines_of(sc) and ocr_compare.eng_ok(sc, "clova", g[0]):
+                # 쓰는 글이 그림 AI 글(머리글을 가려 보냄)이면 학번·이름이 없다 — 매칭용으로만 같은 쪽 CLOVA 글에서 찾는다(Codex 검토 6).
+                # 본문 정리에는 쓰지 않는다(본문 속 같은 숫자 '실험 번호 10301'까지 지우지 않게, 2차 검토 4)
+                c_no, c_name = scan.extract_ids(ocr.page_text(ocr_compare.eng_page(sc, "clova", g[0])), members)
+                no, name = no or c_no, name or c_name
             out.append({"index": i, "pages": g, "ext_no": no, "ext_name": name,
-                        "content": scan.strip_pages([texts[p] for p in g], no, name, members), "empty": not raw.strip()})
+                        "content": "\n\n".join(x for x in (texts[p].strip() if p in masked else scan.strip_pages([texts[p]], t_no, t_name, members) for p in g) if x).strip(),
+                        "empty": not raw.strip()})
         lays = [((pg or {}).get("layout") or {}) for pg in (sc.get("clova") or [])]
         return {"groups": out, "page_texts": [t[:300] for t in texts], "starts": starts, "skipped": skipped,
                 "cols": sc.get("cols") or "auto", "side": sc.get("side") or "both", "layouts": lays, "has_words": any((pg or {}).get("words") for pg in sc.get("clova") or []),
                 "mode": sc.get("mode") or "clova", "review": self.scan_review_counts(sc),
                 "edited": sorted(int(k) for k, v in (sc.get("review") or {}).items() if (v or {}).get("page") == "edit"),
-                "ai_cost": (sc.get("ai") or {}).get("cost") or 0}
+                "engines": ocr_compare.engines_of(sc), "labels": ocr_compare.LABEL,
+                "ai_cost": round(sum(float((sc.get(slot) or {}).get("cost") or 0) for slot in ocr_compare.VSLOT.values()), 6)}
 
     @_scan_locked
     def scan_confirm(self, bid, starts, skipped):

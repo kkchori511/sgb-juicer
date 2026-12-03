@@ -128,49 +128,39 @@ def test_api():
     assert CALLS["clova"] == 1 and sorted(CALLS["ai"]) == [0, 1], CALLS
     assert any('"ocr_done"' in e and '"ai_failed": 1' in e for e in w.events), w.events[-3:]
     g = ok(api.inbox_scan_groups(bid))
-    assert g["mode"] == "hybrid" and g["review"][0]["left"] == 2 and g["review"][1].get("ai_error")
+    # v1.1.10: 두 엔진 나란히 — 비슷하면 확인 필요 아님, Qwen이 못 읽은 쪽은 errors
+    assert g["mode"] == "hybrid" and g["engines"] == ["clova", "qwen"], g
+    assert g["review"][0]["need"] is False and g["review"][0]["ratio"] > 0.8 and g["review"][1]["errors"] == ["qwen"], g["review"]
     assert [(x["ext_no"], x["ext_name"]) for x in g["groups"]] == [("10399", "가나다"), ("10399", "가나다")]
     # 다시 실행: CLOVA는 다시 부르지 않고, 실패한 2쪽만 AI로
     ok(api.inbox_scan_ocr(bid, 1, "hybrid", {"mask": 0.3})); wait_idle(api)
     assert CALLS["clova"] == 1 and sorted(CALLS["ai"]) == [0, 1, 1], CALLS
     assert {m for _, m in SENT} == {0.14}, SENT
     g = ok(api.inbox_scan_groups(bid))
-    assert g["review"][1]["left"] == 3
-    # 이미 보낸 쪽이 있으면 가림 비율은 처음 값(0.14) 그대로
-    assert ok(api.inbox_scan_compare(bid, 0))["cmp"]["diffs"][0]["clova"] == "햇"
-    # 검토: 한 곳 고르기, 이 쪽 모두 AI, 그림 설명 끄기
-    cmpr = ok(api.inbox_scan_decide(bid, 0, {"d": {"d0": {"pick": "ai"}}}))
-    assert cmpr["unreviewed"] == 1 and "실험했다" in cmpr["final"]
+    assert g["review"][1]["errors"] == [] and g["review"][1]["pick"] == "clova"
+    # 이미 보낸 쪽이 있으면 가림 비율은 처음 값(0.14) 그대로 — 머리글이 차이로 잡히지 않아 비슷함
+    d = ok(api.inbox_scan_compare(bid, 0))
+    assert d["pick"] == "clova" and d["auto"] and "실험햇다" in d["final"] and "[그림:" in d["final"] and "실험했다" in d["texts"]["qwen"]
+    # 쪽 통째로 고르기, 그림 설명 끄기, 직접 고치기, 되돌리기
+    cmpr = ok(api.inbox_scan_decide(bid, 0, {"page": "qwen"}))
+    assert cmpr["pick"] == "qwen" and not cmpr["auto"] and "실험했다" in cmpr["final"]
     cmpr = ok(api.inbox_scan_decide(bid, 1, {"all_clova": True}))
-    assert cmpr["unreviewed"] == 0 and "잎이 빛을" in cmpr["final"] and all(v["pick"] == "clova" for v in cmpr["review"]["d"].values())
-    assert ok(api.inbox_scan_compare(bid, 0))["cmp"]["diffs"][0]["clip"] == [703, 774]
+    assert cmpr["pick"] == "clova" and "잎이 빛을" in cmpr["final"]
     cmpr = ok(api.inbox_scan_decide(bid, 1, {"all_ai": True}))
-    assert cmpr["unreviewed"] == 0 and "일이 빛을" in cmpr["final"]
+    assert cmpr["pick"] == "qwen" and "일이 빛을" in cmpr["final"]
     cmpr = ok(api.inbox_scan_decide(bid, 0, {"figs": False}))
-    assert "[그림:" not in cmpr["final"] and "알코올램프\n그림처럼" in cmpr["final"]
+    assert "[그림:" not in cmpr["final"]
     cmpr = ok(api.inbox_scan_decide(bid, 0, {"page": "edit", "text": "직접 쓴 글"}))
     assert cmpr["final"] == "직접 쓴 글"
     ok(api.inbox_scan_decide(bid, 0, {"reset": True}))
     d = ok(api.inbox_scan_compare(bid, 0))
-    assert d["unreviewed"] == 2 and d["figs"] is False and "실험햇다" in d["final"]
-    crop = ok(api.inbox_scan_crop(bid, 0, d["cmp"]["diffs"][0]["box"], d["w"], d["h"]))
-    assert crop["src"].startswith("data:image/png")
-    # 3단계 보정 제안: 글만 보내고 이름·학번은 ○○, 제안은 미리 표시만
-    SENT_AI = []
-    def fake_chat(key, model, system, user, privacy_block=False, history=None):
-        SENT_AI.append((model, system, user))
-        return '{"items":[{"id":"d0","pick":"clova","reason":"학생 오타 가능"},{"id":"d2","pick":"merge","text":"엷","reason":"짐작"}]}', 0.0002
-    openrouter.chat = fake_chat
-    ok(api.inbox_scan_decide(bid, 0, {"reset": True}))
-    ok(api.inbox_scan_decide(bid, 0, {"figs": True}))
-    sg = ok(api.inbox_scan_suggest(bid, 0))
-    model, system, user = SENT_AI[-1]
-    assert model == "m" and "그림을 볼 수 없습니다" in system and "가나다" not in user and "10399" not in user and "CLOVA: 햇 | Qwen: 했" in user, user
-    assert sg["unreviewed"] == 2 and sg["review"]["s"]["d0"]["pick"] == "clova" and sg["review"]["s"]["d2"]["new"] is True
-    config.save({"ocr_fix_model": "fix/model"})
-    ok(api.inbox_scan_suggest(bid, 0)); assert SENT_AI[-1][0] == "fix/model"
-    acc = ok(api.inbox_scan_decide(bid, 0, {"accept_suggest": True}))
-    assert acc["unreviewed"] == 0 and "넣어 준 엷은" in acc["final"] and "실험햇다" in acc["final"]
+    assert d["pick"] == "clova" and d["figs"] is False and "실험햇다" in d["final"]
+    # 예전(v1.1.9까지) 차이별로 고른 쪽은 그 글을 그대로 유지
+    ib0 = api._ib()
+    b0 = ib0.batch(bid)
+    b0["meta"]["scan"]["review"]["0"] = {"d": {"d0": {"pick": "ai"}}, "figs": True}
+    ib0._scan_refresh(b0["meta"]["scan"])
+    assert "실험했다" in b0["meta"]["scan"]["ocr"][0] and "넣어 준 열은" in b0["meta"]["scan"]["ocr"][0]
     # H3: 이름·학번이 차이 경계에서 쪼개져도 새지 않음(쪽 전체에서 먼저 지움), 명렬 밖 머리글 이름도
     fake = {"a": "학번: 10399 이름: 마바사\n내 이름은 가나다입니다.", "b": "학번: 10389 이름: 마바사\n내 이름은 가누다입니다.", "diffs": []}
     import app.ocr_compare as occ
@@ -179,7 +169,6 @@ def test_api():
     out = occ.fix_user(fake, api._ib().scan_scrubber(bid, fake))
     for leak in ("가", "누", "다입", "10399", "103", "89", "마바사"):
         assert leak not in out.replace("가린", ""), (leak, out)
-    ok(api.inbox_scan_decide(bid, 0, {"reset": True}))
     # 학생 묶기 확정: 최종 글이 쓰이고 학번·이름은 빠짐
     assert ok(api.inbox_scan_confirm(bid, [0, 1], []))["count"] == 2
     v = ok(api.inbox_view(bid))

@@ -11,17 +11,18 @@ from .paths import data_dir
 
 CONFIG_NAME = "생기부착즙기_설정.json"
 KEY_FIELDS = ("openrouter_key", "clova_url", "clova_secret")
-FREE_MODEL = "google/gemma-4-31b-it:free"
 
 BODY_SCALE_MIN, BODY_SCALE_MAX = 80, 150
+MODEL_SLOTS = 5  # 등록 모델 칸 수(v1.1.10: 4 → 5, 사용자 지정 2026-12-03)
 
 DEFAULTS = {
     "openrouter_key": "",
     "clova_url": "",
     "clova_secret": "",
     "ocr_lang": "ko",
-    # 모델 4칸. 1번은 무료 모델을 미리 넣어 둔다.
-    "models": [FREE_MODEL, "", "", ""],
+    # 모델 칸. 처음엔 비워 두고 사용자가 OpenRouter 유료 모델을 넣는다(v1.1.10, 사용자 지정 2026-12-03 — 무료 모델 기본값 뺌).
+    # 이미 저장된 설정의 무료 모델은 건드리지 않는다.
+    "models": [""] * MODEL_SLOTS,
     "default_model": 0,
     # OpenRouter 학습 차단(data_collection=deny, zdr=true). 기본 꺼짐.
     "privacy_block": False,
@@ -51,6 +52,7 @@ DEFAULTS = {
     # v0.35 하이브리드 OCR: 그림 OCR 모델(ocr_vision.MODELS 중), 글자 보정 모델(빈칸이면 기본 글쓰기 모델),
     # 머리글 가림 비율, AI 단독 전체 전송 동의
     "ocr_ai_model": "qwen/qwen3-vl-235b-a22b-instruct",
+    "ocr_gemini_model": "google/gemini-3.1-flash-lite",
     "ocr_fix_model": "",
     "ocr_mask": 0.12,
     "ocr_ai_consent": False,
@@ -71,10 +73,10 @@ def _normalize(cfg: dict) -> dict:
     models = cfg.get("models")
     if not isinstance(models, list):
         models = []
-    models = [str(m or "").strip() for m in models][:4]
-    models += [""] * (4 - len(models))
+    models = [str(m or "").strip() for m in models][:MODEL_SLOTS]
+    models += [""] * (MODEL_SLOTS - len(models))
     cfg["models"] = models
-    if not isinstance(cfg.get("default_model"), int) or not 0 <= cfg["default_model"] < 4:
+    if not isinstance(cfg.get("default_model"), int) or not 0 <= cfg["default_model"] < MODEL_SLOTS:
         cfg["default_model"] = 0
     if not isinstance(cfg.get("window"), dict):
         cfg["window"] = {}
@@ -94,6 +96,9 @@ def _normalize(cfg: dict) -> dict:
     from .ocr_vision import MODELS as _VM
     if cfg.get("ocr_ai_model") not in [m for m, _ in _VM]:
         cfg["ocr_ai_model"] = _VM[0][0]
+    from .ocr_vision import GEMINI_MODELS as _GM
+    if cfg.get("ocr_gemini_model") not in [m for m, _ in _GM]:
+        cfg["ocr_gemini_model"] = _GM[0][0]
     cfg["ocr_fix_model"] = str(cfg.get("ocr_fix_model") or "").strip()
     try:
         cfg["ocr_mask"] = min(0.4, max(0.0, round(float(cfg.get("ocr_mask")), 3)))

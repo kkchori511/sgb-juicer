@@ -265,33 +265,188 @@ def unreviewed(cmp: dict, review: dict | None) -> int:
     return sum(1 for d in cmp["diffs"] if d["kind"] == "text" and d["id"] not in dec)
 
 
-def final_texts(sc: dict) -> list:
-    """스캔 묶음의 페이지별 최종 글. 하이브리드면 비교·검토 결과, 한쪽만 있으면 그 결과."""
+# ---------- v1.1.10 OCR 개편: 엔진 셋(CLOVA·Qwen·Gemini) 중 1~2개, 두 개면 쪽 전체를 나란히(사용자 지정 2026-12-03) ----------
+ENGINES = ("clova", "qwen", "gemini")
+LABEL = {"clova": "CLOVA", "qwen": "Qwen", "gemini": "Gemini"}
+VSLOT = {"qwen": "ai", "gemini": "gem"}  # 그림 AI 엔진의 저장 칸(Qwen은 예전 묶음과 같은 'ai')
+NEED_RATIO = 0.8  # 두 결과가 이보다 덜 비슷하면 '확인 필요'
+
+
+def locked_mask(sc: dict):
+    """이 묶음에서 그림 AI(Qwen·Gemini 어느 쪽이든)에 이미 보낸 쪽이 있으면 그때의 가림 비율(엔진 공통으로 고정), 없으면 None.
+    v1.1.10 Codex 검토 3: 화면 미리보기·전송 안내·실제 전송이 같은 값을 쓰게 엔진마다 따로 두지 않는다."""
+    for slot in VSLOT.values():
+        ai = sc.get(slot) or {}
+        if any(ai.get("pages") or []):
+            return float(ai.get("mask") or 0)
+    # 읽을 단을 바꿔 결과를 지워도 그 묶음에서 한 번 보낸 가림 비율은 그대로(2차 검토 1: 이어 읽기가 0%로 떨어지지 않게).
+    # [OCR 다시 하기]로 처음부터 할 때만 풀린다.
+    return float(sc["vmask"]) if sc.get("vmask") is not None else None
+
+
+def engines_of(sc: dict) -> list:
+    """이 묶음이 읽는 엔진(1~2개, 앞이 기본). 예전 묶음은 mode로."""
+    es = [e for e in (sc.get("engines") or []) if e in ENGINES]
+    if es:
+        return es[:2]
+    return {"clova": ["clova"], "ai": ["qwen"], "hybrid": ["clova", "qwen"]}.get(sc.get("mode") or "clova", ["clova"])
+
+
+def norm_pick(v):
+    return "qwen" if v == "ai" else v  # 예전 묶음의 'ai' = Qwen
+
+
+def eng_page(sc: dict, eng: str, p: int):
+    if eng == "clova":
+        cl = sc.get("clova") or []
+        return cl[p] if p < len(cl) else None
+    ps = (sc.get(VSLOT[eng]) or {}).get("pages") or []
+    return ps[p] if p < len(ps) else None
+
+
+def eng_ok(sc: dict, eng: str, p: int) -> bool:
+    pg = eng_page(sc, eng, p)
+    return bool(pg) and not (pg.get("fail") if eng == "clova" else pg.get("error"))
+
+
+def eng_error(sc: dict, eng: str, p: int) -> str:
+    pg = eng_page(sc, eng, p) or {}
+    return (pg.get("fail") if eng == "clova" else pg.get("error")) or ""
+
+
+def _vision_partner(sc, p, es):
+    return next((e for e in es if e != "clova" and eng_ok(sc, e, p)), None)
+
+
+def eng_text(sc: dict, eng: str, p: int, figs: bool = True) -> str:
+    """그 엔진의 쪽 글. CLOVA는 함께 읽은 그림 AI의 그림 설명을 제자리에 넣는다(예전 [CLOVA 선택]과 같음)."""
     from . import ocr, ocr_vision
 
+    pg = eng_page(sc, eng, p)
+    if eng != "clova":
+        return nfc(ocr_vision.page_text(pg or {}, figs))
+    v = _vision_partner(sc, p, engines_of(sc)) if figs else None
+    if v:
+        cmp = compare(pg, eng_page(sc, v, p), (sc.get(VSLOT[v]) or {}).get("mask") or 0)
+        return _apply(cmp["a"], _fig_reps(cmp)).strip()
+    return nfc(ocr.page_text(pg or {}))
+
+
+def pair_ratio(sc: dict, p: int):
+    """두 엔진 글이 비슷한 정도(0~1). 엔진이 하나거나 한쪽이 실패면 None. CLOVA와 비교할 때는 그림 AI에 가린 머리글 줄을 뺀다."""
+    from . import ocr_vision
+
+    es = engines_of(sc)
+    if len(es) < 2 or not all(eng_ok(sc, e, p) for e in es):
+        return None
+    if "clova" in es:
+        v = es[1] if es[0] == "clova" else es[0]
+        return compare(eng_page(sc, "clova", p), eng_page(sc, v, p), (sc.get(VSLOT[v]) or {}).get("mask") or 0)["ratio"]
+    ca, _ = _compact(nfc(ocr_vision.page_text(eng_page(sc, es[0], p) or {}, False)))
+    cb, _ = _compact(nfc(ocr_vision.page_text(eng_page(sc, es[1], p) or {}, False)))
+    return round(difflib.SequenceMatcher(None, ca, cb, autojunk=False).ratio(), 3) if (ca or cb) else 1.0
+
+
+def default_pick(sc: dict, p: int):
+    """고르지 않은 쪽에 쓸 엔진: 먼저 고른 엔진(실패면 다른 쪽). 원고지 쪽은 그림 AI(v1.1.9)."""
+    es = [e for e in engines_of(sc) if eng_ok(sc, e, p)]
+    if not es:
+        return None
+    if "clova" in es and is_grid(eng_page(sc, "clova", p)):
+        v = next((e for e in es if e != "clova"), None)
+        if v:
+            return v
+    return es[0]
+
+
+def _legacy_diffs(sc, rv, p=None):
+    """예전(v1.1.9까지) 방식으로 글을 만들 쪽: CLOVA+Qwen 묶음에서 사람이 엔진·직접 입력을 고르지 않은 쪽 중
+    차이별로 고른 것이 남았거나, 예전 묶음(굳힌 글이 있던 묶음)이라 그림 설명을 껐다 켜도 원래 글로 돌아와야 하는 쪽(3차 검토 4).
+    원고지 쪽(예전에도 Qwen 통째)은 빼고 기본 고르기를 따른다."""
+    if rv.get("page") or engines_of(sc) != ["clova", "qwen"]:
+        return False
+    if rv.get("d"):
+        return True
+    return sc.get("frozen") is not None and not (p is not None and is_grid(eng_page(sc, "clova", p)))
+
+
+def frozen_text(sc: dict, p: int):
+    """v1.1.9까지 만든 이 쪽 최종 글(굳힌 것). 그 쪽을 새로 고르거나 다시 읽었으면 None(Codex 검토 2)."""
+    fz = sc.get("frozen") or []
+    rv = (sc.get("review") or {}).get(str(p)) or {}
+    return fz[p] if p < len(fz) and fz[p] is not None and not rv.get("v2") else None
+
+
+def freeze_legacy(sc: dict) -> None:
+    """예전(v1.1.9까지) 묶음을 처음 다룰 때 한 번: 그때 계산한 쪽별 최종 글을 굳혀 둔다.
+    새 계산(그림 속 글자 빼기 규칙 등이 다름)으로 다른 쪽을 저장할 때 묶음 전체 글이 바뀌지 않게."""
+    if sc.get("vmask") is None:  # 예전 묶음도 이미 보낸 가림 비율을 묶음 값으로 기억(읽을 단을 바꿔 지워도 유지)
+        lk = locked_mask(sc)
+        if lk is not None:
+            sc["vmask"] = lk
+    if sc.get("review_v") == 2:
+        return
+    sc["review_v"] = 2
+    if sc.get("ocr") and (sc.get("clova") or sc.get("ai")):
+        sc["frozen"] = list(sc["ocr"])
+
+
+def unfreeze(sc: dict, pages) -> None:
+    fz = sc.get("frozen")
+    if fz:
+        for p in pages:
+            if 0 <= int(p) < len(fz):
+                fz[int(p)] = None
+
+
+def page_pick(sc: dict, p: int) -> dict:
+    """{"pick": 엔진|"edit"|"legacy"|"frozen"|None, "auto": 고르지 않아 기본으로 정했는지}"""
+    rv = (sc.get("review") or {}).get(str(p)) or {}
+    if frozen_text(sc, p) is not None and norm_pick(rv.get("page")) != "edit":
+        return {"pick": "frozen", "auto": False}
+    pg = norm_pick(rv.get("page"))
+    if pg == "edit":
+        return {"pick": "edit", "auto": False}
+    if pg in engines_of(sc) and eng_ok(sc, pg, p):
+        return {"pick": pg, "auto": False}
+    if _legacy_diffs(sc, rv, p) and all(eng_ok(sc, e, p) for e in ("clova", "qwen")):
+        return {"pick": "legacy", "auto": False}
+    return {"pick": default_pick(sc, p), "auto": True}
+
+
+def page_need(sc: dict, p: int) -> bool:
+    """두 엔진으로 읽었고 사람이 아직 고르지 않았는데 둘이 많이 다르면 '확인 필요'."""
+    pk = page_pick(sc, p)
+    rv = (sc.get("review") or {}).get(str(p)) or {}
+    if pk["pick"] in ("frozen", "legacy") and (rv.get("d") or rv.get("page")):
+        return False  # 예전에 사람이 고른 쪽
+    if not pk["auto"] and pk["pick"] not in ("frozen", "legacy"):
+        return False  # 예전 버전 글이어도 사람이 고르지 않았으면 두 결과가 많이 다를 때 '확인 필요'(2차 검토 5)
+    if pk["pick"] != "clova" and "clova" in engines_of(sc) and is_grid(eng_page(sc, "clova", p)):
+        return False  # 원고지 쪽은 그림 AI 글을 믿고 넘어감(v1.1.9)
+    r = pair_ratio(sc, p)
+    return r is not None and r < NEED_RATIO
+
+
+def final_texts(sc: dict) -> list:
+    """스캔 묶음의 페이지별 최종 글: 직접 고친 글 > 고른 엔진 > 기본 엔진(먼저 고른 것)."""
     n = int(sc.get("pages") or 0)
-    mode = sc.get("mode") or "clova"
-    clova = (sc.get("clova") or []) if mode in ("clova", "hybrid") else []
-    ai = ((sc.get("ai") or {}).get("pages") or []) if mode in ("ai", "hybrid") else []
-    mask = (sc.get("ai") or {}).get("mask") or 0
     out = []
     for p in range(n):
         rv = (sc.get("review") or {}).get(str(p)) or {}
         figs = rv.get("figs", True)
-        cp = clova[p] if p < len(clova) else None
-        ap = ai[p] if p < len(ai) else None
-        ap_ok = bool(ap) and not ap.get("error")
-        cp_ok = bool(cp) and not cp.get("fail")
-        if rv.get("page") == "edit":
+        pk = page_pick(sc, p)["pick"]
+        if pk == "edit":
             out.append(nfc(rv.get("text") or "").strip())
-        elif cp_ok and ap_ok:
-            out.append(resolve(compare(cp, ap, mask), effective_review(cp, rv), figs, ap))
-        elif cp_ok:
-            out.append(ocr.page_text(cp))
-        elif ap_ok:  # CLOVA가 이 쪽을 못 읽었으면 정상인 Qwen 글(M1)
-            out.append(nfc(ocr_vision.page_text(ap, figs)))
+        elif pk == "frozen":
+            out.append(frozen_text(sc, p))
+        elif pk == "legacy":
+            ap = eng_page(sc, "qwen", p)
+            out.append(resolve(compare(eng_page(sc, "clova", p), ap, (sc.get("ai") or {}).get("mask") or 0), rv, figs, ap))
+        elif pk:
+            out.append(eng_text(sc, pk, p, figs))
         else:
-            out.append("")  # 둘 다 실패 — 실패 문구를 학생 내용에 넣지 않는다(화면은 '글자 없음')
+            out.append("")  # 모두 실패 — 실패 문구를 학생 내용에 넣지 않는다(화면은 '글자 없음')
     return out
 
 
@@ -395,8 +550,8 @@ def parse_fix(obj, diffs):
 
 # ---------- 통째로 검토 쪽: 두 결과 조합하기(사용자 지정 2026-11-24) ----------
 MERGE_SYSTEM = (
-    "당신은 학생 학습지 OCR 결과를 합치는 도우미입니다. 같은 손글씨 학습지 한 쪽을 두 OCR(CLOVA, Qwen)이 따로 읽었는데 "
-    "결과가 크게 다릅니다. 당신은 그림을 볼 수 없습니다.\n"
+    "당신은 학생 학습지 OCR 결과를 합치는 도우미입니다. 같은 손글씨 학습지 한 쪽을 두 OCR이 따로 읽었는데 "
+    "결과가 서로 다릅니다. 당신은 그림을 볼 수 없습니다.\n"
     "두 결과를 맞춰 보고 학생이 실제로 썼을 글을 한 편으로 만드세요.\n"
     "- 목표는 학생이 쓴 글자 그대로입니다. 맞춤법·띄어쓰기·문장을 고치거나 다듬지 마세요(학생이 틀리게 썼을 수 있음).\n"
     "- 두 결과 어디에도 없는 낱말이나 내용을 만들지 마세요. 한쪽에만 있는 내용은 앞뒤 문맥에 맞으면 넣습니다.\n"
@@ -409,10 +564,11 @@ MERGE_SYSTEM = (
 )
 
 
-def merge_user(a: str, b: str, grid: bool = False) -> str:
-    """보낼 글: 신원을 지운 두 쪽 전체 글(CLOVA·Qwen). grid: 원고지 쪽이면 CLOVA를 믿지 말라고 알림(v1.1.9)."""
-    note = "[참고] 원고지(칸마다 한 글자)에 쓴 쪽이라 CLOVA가 칸마다 띄어 읽고 잘못 읽은 글자가 많습니다. Qwen 글을 바탕으로 하세요.\n\n" if grid else ""
-    return f"{note}[CLOVA]\n{a}\n\n[Qwen]\n{b}"
+def merge_user(a: str, b: str, grid: bool = False, names=("CLOVA", "Qwen")) -> str:
+    """보낼 글: 신원을 지운 두 쪽 전체 글(엔진 이름 붙임). grid: 원고지 쪽이면 CLOVA를 믿지 말라고 알림(v1.1.9)."""
+    other = next((n for n in names if n != "CLOVA"), names[-1])
+    note = f"[참고] 원고지(칸마다 한 글자)에 쓴 쪽이라 CLOVA가 칸마다 띄어 읽고 잘못 읽은 글자가 많습니다. {other} 글을 바탕으로 하세요.\n\n" if grid and "CLOVA" in names else ""
+    return f"{note}[{names[0]}]\n{a}\n\n[{names[1]}]\n{b}"
 
 
 def restore_ids(merged: str, sources) -> tuple[str, int]:

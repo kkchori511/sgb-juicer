@@ -152,18 +152,18 @@ def test_api():
     ib.scan_store(bid3, "clova", pages=[_o.image_lines(im) for im in clova["images"]])
     for i in (0, 1):
         ib.scan_store(bid3, "ai", ai_page=(i, {**QWEN[i], "cost": 0}))
-    ids = [d["id"] for d in ib.scan_compare(bid3, 0)["cmp"]["diffs"] if d["kind"] == "text"]
-    ts = [threading.Thread(target=lambda k=k: api.inbox_scan_decide(bid3, 0, {"d": {k: {"pick": "ai"}}})) for k in ids]
+    # M6: 같은 묶음 두 쪽을 동시에 고르기 저장해도 둘 다 남음(v1.1.10: 쪽 통째로)
+    ts = [threading.Thread(target=lambda p=p: api.inbox_scan_decide(bid3, p, {"page": "qwen"})) for p in (0, 1)]
     [t.start() for t in ts]
     [t.join() for t in ts]
-    assert set(ib.scan_compare(bid3, 0)["review"]["d"]) == set(ids)
+    assert ib.scan_compare(bid3, 0)["pick"] == "qwen" and ib.scan_compare(bid3, 1)["pick"] == "qwen"
     # R5: 없는 쪽은 오류
     assert not api.inbox_scan_compare(bid3, 2)["ok"] and not api.inbox_scan_compare(bid3, -1)["ok"]
-    # R4: 매칭으로 넘어간 뒤에는 검토 저장·AI 제안을 받지 않음
+    # R4: 매칭으로 넘어간 뒤에는 검토 저장·조합을 받지 않음
     ok(api.inbox_scan_confirm(bid3, [0, 1], []))
-    r = api.inbox_scan_decide(bid3, 0, {"d": {ids[0]: {"pick": "clova"}}})
+    r = api.inbox_scan_decide(bid3, 0, {"page": "clova"})
     assert not r["ok"] and "매칭" in r["error"]
-    assert not api.inbox_scan_suggest(bid3, 0)["ok"]
+    assert not api.inbox_scan_merge(bid3, 0)["ok"]
     # R8: Qwen만 → 하이브리드로 CLOVA만 더함(Qwen 다시 안 보냄)
     n_sent = len(sent)
     ocr.ocr_pdf_pages = lambda *a, pages=None, on_chunk=None, **k: on_chunk({p: L(f"CLOVA {p}") for p in pages}) or []

@@ -116,6 +116,29 @@
   const KIND_LABEL = { homeroom: '담임반', subject: '과목', club: '동아리' };
 
   // ---------- 유틸 ----------
+  // 다시 그려도 보던 자리 그대로(v1.1.10 제보: 원본 보기를 닫으면 맨 위로). 보는 대상(key)이 바뀌면 맨 위부터
+  const scrollKeys = new WeakMap();
+  function keepScrollAt(box, key, draw) {
+    const old = box && scrollHolds.get(box);
+    if (old) old(); // 앞 화면의 '자리 지키기'는 그리기 전에 끝냄(다른 화면에 옛 위치가 적용되지 않게, Codex 검토 10)
+    const same = box && scrollKeys.get(box) === key;
+    const top = same ? box.scrollTop : 0;
+    const out = draw();
+    if (box) { scrollKeys.set(box, key); box.scrollTop = top; if (top) holdScroll(box, top, key); }
+    return out;
+  }
+  // 내용을 나중에 채우는 화면(페이지 묶기 등): 채워지는 동안 잠깐 그 자리를 지킴. 사용자가 움직이면 바로 그만
+  const scrollHolds = new WeakMap();
+  function holdScroll(box, top, key) {
+    const prev = scrollHolds.get(box);
+    if (prev) prev();
+    const mo = new MutationObserver(() => { if (scrollKeys.get(box) !== key) { stop(); return; } if (box.scrollTop < top) box.scrollTop = top; });
+    const stop = () => { mo.disconnect(); clearTimeout(t); ['wheel', 'pointerdown', 'keydown', 'touchstart'].forEach((ev) => box.removeEventListener(ev, stop)); scrollHolds.delete(box); };
+    const t = setTimeout(stop, 3000);
+    mo.observe(box, { childList: true, subtree: true });
+    ['wheel', 'pointerdown', 'keydown', 'touchstart'].forEach((ev) => box.addEventListener(ev, stop, { passive: true }));
+    scrollHolds.set(box, stop);
+  }
   function el(tag, attrs, children) {
     const e = document.createElement(tag);
     Object.entries(attrs || {}).forEach(([k, v]) => {
@@ -2033,7 +2056,7 @@
     box.innerHTML = '';
     cfg.models.forEach((m, i) => {
       const price = el('div', { class: 'price' }, [el('div', { class: 'price-main', text: m ? '확인 중…' : '비어 있음' }), el('div', { class: 'price-sub' })]);
-      const input = el('input', { type: 'text', value: m, placeholder: i === 0 ? 'google/gemma-4-31b-it:free' : '모델 ID', class: 'grow' });
+      const input = el('input', { type: 'text', value: m, placeholder: i === 0 ? 'OpenRouter 모델 ID (예: google/gemini-3.6-flash)' : '모델 ID', class: 'grow' });
       const setModel = (v) => {
         cfg.models[i] = v.trim();
         saveCfg({ models: cfg.models.slice() });
@@ -2198,6 +2221,72 @@
 
   // ---------- 업데이트 ----------
   let updateInfo = null;
+  // 릴리스 노트 마크다운 일부(## 제목, - 목록, **굵게**, `코드`)를 화면 글로(v1.1.10). 다른 HTML은 글자로 보임
+  function notesHtml(text) {
+    const inline = (t) => escHtml(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+    const out = [];
+    let list = false;
+    (text || '').split('\n').forEach((ln) => {
+      const m = ln.match(/^(#{1,6})\s+(.*)$/), li = ln.match(/^\s*[-*]\s+(.*)$/);
+      if (!li && list) { out.push('</ul>'); list = false; }
+      if (m) out.push(`<div class="note-h${Math.min(m[1].length, 3)}">${inline(m[2])}</div>`);
+      else if (li) { if (!list) { out.push('<ul>'); list = true; } out.push(`<li>${inline(li[1])}</li>`); }
+      else if (ln.trim()) out.push(`<p>${inline(ln)}</p>`);
+    });
+    if (list) out.push('</ul>');
+    return out.join('');
+  }
+  // 버전마다 바뀐 점(최신 것부터) 상자
+  function notesBlock(list) {
+    return el('div', { class: 'upd-notes' }, (list || []).map((x) => el('div', { class: 'upd-note' }, [el('div', { class: 'upd-note-ver', text: `v${x.version}` }), el('div', { class: 'upd-note-body', html: notesHtml(x.notes) })])));
+  }
+  // 왼쪽 메뉴 맨 아래 [업데이트 노트](v1.1.10, 사용자 지정 2026-12-03): 앱에 함께 넣은 지금 버전의 바뀐 점(인터넷 없이)
+  async function showReleaseNotes() {
+    let text = '';
+    try { const r = await fetch('release_notes.md', { cache: 'no-store' }); if (r.ok) text = await r.text(); } catch (e) { /* 아래 안내 */ }
+    openSheet((box) => {
+      box.style.width = 'min(760px, 95vw)';
+      box.append(el('div', { class: 'sheet-head' }, [el('h2', { text: `업데이트 노트 — v${info.version}` }), el('span', { class: 'spacer' }),
+        el('button', { type: 'button', class: 'small', text: '지난 버전 보기', title: 'GitHub 릴리스 페이지(기본 브라우저)', onclick: () => api.open_url('https://github.com/kkchori511/sgb-juicer/releases') }),
+        el('button', { type: 'button', text: '닫기', onclick: closeSheet })]),
+        el('div', { class: 'sheet-body' }, [text.trim() ? notesBlock([{ version: info.version, notes: text }]) : el('p', { class: 'hint', text: '업데이트 노트를 읽지 못했습니다.' })]));
+    });
+  }
+  // 업데이트 창(v1.1.10, 사용자 지정 2026-12-03): 진행 상황 위, 건너뛴 버전까지 바뀐 점 아래. 다 되면 같은 창에서 종료/나중에
+  const UPD = { box: null, stage: null };
+  function openUpdateSheet(info) {
+    openSheet((box) => {
+      box.style.width = 'min(760px, 95vw)';
+      const stage = el('div', { class: 'upd-stage' }, [el('b', { text: '업데이트 준비 중…' })]);
+      const bar = el('div', { class: 'upd-bar' }, [el('div', { class: 'upd-bar-fill' })]);
+      const foot = el('div', { class: 'sheet-foot' }, [el('span', { class: 'muted', text: '내려받는 동안 바뀐 점을 읽어 보세요. 작업은 잠시 멈춰 둡니다.' })]);
+      const list = info.notes_list && info.notes_list.length ? info.notes_list : [{ version: info.version, notes: info.notes || '' }];
+      box.append(el('div', { class: 'sheet-head' }, [el('h2', { text: `v${info.version} 업데이트` }), el('span', { class: 'muted', text: list.length > 1 ? `건너뛴 버전 포함 ${list.length}개 버전의 바뀐 점` : '' })]),
+        el('div', { class: 'sheet-body' }, [stage, bar, el('h3', { style: 'margin-top:14px', text: '바뀐 점' }), notesBlock(list),
+          info.notes_complete === false ? el('p', { class: 'hint', text: '일부 버전의 노트를 불러오지 못했습니다. 릴리스 페이지에서 모두 볼 수 있습니다.' }) : '']),
+        foot);
+      UPD.box = box; UPD.stage = stage; UPD.bar = bar; UPD.foot = foot;
+    });
+  }
+  function updateSheetProgress(ev) {
+    if (!UPD.stage || !UPD.stage.isConnected) return;
+    const pct = ev.stage === 'download' && ev.total ? Math.round((ev.done / ev.total) * 100) : 0;
+    UPD.stage.replaceChildren(el('b', { text: ev.stage === 'backup' ? '1/2 자료를 백업하는 중…' : `2/2 새 버전을 내려받는 중… ${pct}%` }));
+    UPD.bar.firstChild.style.width = `${ev.stage === 'backup' ? 5 : Math.max(5, pct)}%`;
+  }
+  function updateSheetDone(version, error) {
+    if (!UPD.stage || !UPD.stage.isConnected) return false;
+    UPD.bar.firstChild.style.width = error ? '0%' : '100%';
+    if (error) {
+      UPD.stage.replaceChildren(el('div', { class: 'warn', text: `업데이트 실패: ${error} (자세한 기록: 자료 폴더의 업데이트_기록.txt)` }));
+      UPD.foot.replaceChildren(el('button', { type: 'button', class: 'link', text: '릴리스 페이지 열기', onclick: () => api.open_url('https://github.com/kkchori511/sgb-juicer/releases/latest') }), el('span', { class: 'spacer' }), el('button', { type: 'button', text: '닫기', onclick: closeSheet }));
+      return true;
+    }
+    UPD.stage.replaceChildren(el('div', { class: 'st st-closed', html: `<b>새 버전(v${escHtml(version)})으로 바꿨습니다.</b> 앱을 종료한 뒤 다시 시작해 주세요.` }),
+      el('div', { class: 'muted', html: '학교 보안 프로그램이 새 파일 실행을 막으면, 보안 프로그램에서 <b>생기부착즙기.exe</b>를 예외(허용)로 등록해 주세요.' }));
+    UPD.foot.replaceChildren(el('span', { class: 'spacer' }), el('button', { type: 'button', text: '나중에', onclick: closeSheet }), el('button', { type: 'button', class: 'primary', text: '지금 종료', onclick: () => { closeSheet(); window.__beforeClose(); } }));
+    return true;
+  }
   // 새 버전 exe로 바꿔 두었다. 학교 보안 프로그램 때문에 자동으로 켜지 않고 다시 시작을 안내한다.
   async function updateReady(version) {
     $('updateBar').hidden = false;
@@ -2205,6 +2294,7 @@
     $('updateNowBtn').hidden = true;
     $('updateNotesBtn').hidden = true;
     $('updateLaterBtn').textContent = '닫기';
+    if (updateSheetDone(version)) return;
     const quit = await modal(`<b>새 버전(v${version})으로 바꿨습니다.</b><br>앱을 종료한 뒤 다시 시작해 주세요.<br><br>` +
       `<span class="muted">학교 보안 프로그램이 새 파일 실행을 막으면, 보안 프로그램에서 <b>생기부착즙기.exe</b>를 예외(허용)로 등록해 주세요.</span>`, true, true, '지금 종료', '나중에');
     if (quit) window.__beforeClose();
@@ -2276,18 +2366,21 @@
     key.addEventListener('input', () => { cfg.openrouter_key = key.value.trim(); saveCfg({ openrouter_key: cfg.openrouter_key }); W.keyChecked = null; res.textContent = ''; });
     const priv = el('input', { type: 'checkbox', checked: cfg.privacy_block, onchange: (e) => { cfg.privacy_block = e.target.checked; saveCfg({ privacy_block: cfg.privacy_block }); } });
     body.append(
-      el('h3', { text: 'OpenRouter 연결 (필수)' }),
+      el('h3', { text: 'OpenRouter 연결 (AI 기능에 필수)' }),
+      el('p', { class: 'hint', text: 'AI 변환·정제·그림 AI 스캔 읽기에 필요합니다. 키가 아직 없으면 비워 두고 [다음]으로 넘어가 담당·명렬 같은 기본 설정부터 해도 됩니다(나중에 설정 › 연결·모델에서 넣음).' }),
       el('details', { class: 'guide-box', open: !cfg.openrouter_key }, [el('summary', { text: '처음 사용하시나요? 가입 - 키 발급 안내' }), el('ol', { html: $('orGuide').querySelector('ol').innerHTML })]),
       el('label', { text: 'OpenRouter API 키' }),
       el('div', { class: 'inline' }, [el('div', { class: 'pw-wrap grow' }, [key, el('button', { type: 'button', class: 'pw-toggle', text: '표시', onclick: (e) => { key.type = key.type === 'password' ? 'text' : 'password'; e.target.textContent = key.type === 'password' ? '표시' : '숨김'; } })]),
         el('button', { type: 'button', text: '연결 확인', onclick: async () => { W.keyChecked = await checkKey(key.value, res); } })]),
       res,
       el('div', { class: 'wsection' }, [
-        el('div', {}, ['AI 모델: 1번 칸에 무료 모델 ', el('code', { text: cfg.models[0] || '(비어 있음)' }), ' 이 들어 있습니다. 설정에서 4칸까지 등록할 수 있습니다.']),
+        el('label', { text: 'AI 모델 (1번 칸) — OpenRouter 모델 ID' }),
+        (() => { const mi = el('input', { type: 'text', value: cfg.models[0] || '', placeholder: '예: google/gemini-3.6-flash', autocomplete: 'off' }); mi.addEventListener('change', () => { cfg.models[0] = mi.value.trim(); saveCfg({ models: cfg.models.slice() }); }); return mi; })(),
+        el('div', { class: 'hint', text: 'OpenRouter의 유료 모델을 넣어 주세요(크레딧 충전 필요). 모델 페이지에서 ID를 복사해 붙여넣고, 나중에 설정 › 연결·모델에서 더 등록할 수 있습니다.' }),
         el('label', { class: 'check-line' }, [priv, 'OpenRouter 학습 차단 켜기 (기본 꺼짐)']),
         el('div', { class: 'hint', text: '켜면 데이터를 수집·보관하지 않는 제공자에게만 보냅니다. 무료 모델과 일부 모델은 쓸 수 없게 됩니다.' }),
       ]),
-      el('div', { class: 'wsection' }, [el('b', { text: 'CLOVA OCR' }), ' — 스캔 PDF를 가져올 때 설정합니다(네이버 클라우드 플랫폼 가입 필요). 지금은 건너뛰어도 됩니다.']),
+      el('div', { class: 'wsection' }, [el('b', { text: 'CLOVA OCR (선택)' }), ' — 스캔 PDF를 CLOVA로 읽을 때만 필요합니다(네이버 클라우드 플랫폼 가입). 여기서는 넣지 않고, 나중에 ', el('b', { text: '설정 › 연결·모델' }), '에서 넣으세요. 키가 없으면 스캔은 그림 AI(Gemini·Qwen)로 읽습니다.']),
       el('div', { class: 'notice', style: 'margin-top:12px', html: '키는 프로그램 폴더의 설정 파일에 <b>평문</b>으로 저장됩니다. 공용 PC에서는 사용 후 설정의 [키 초기화]를 눌러 주세요. <b>본인이 발급받은 키만</b> 사용하세요.' }),
     );
   }
@@ -2387,7 +2480,13 @@
   }
   async function wizardNext() {
     if (W.step === 1) {
-      if (!(cfg.openrouter_key || '').trim()) { $('wHint').textContent = 'OpenRouter API 키를 입력해 주세요.'; return; }
+      // 키 없이도 기본 설정은 하게(v1.1.10, 사용자 지정 2026-12-03): 필수라고 한 번 알리고 넘어감
+      if (!(cfg.openrouter_key || '').trim()) {
+        if (!(await confirmBox('OpenRouter API 키가 없으면 AI 기능(AI 변환·정제·그림 AI 스캔 읽기)을 쓸 수 없습니다.\n\n담당·명렬 같은 기본 설정은 지금 하고, 키는 나중에 설정 › 연결·모델에서 넣을 수 있습니다. 키 없이 넘어갈까요?', '키 없이 넘어가기'))) return;
+        W.step = 2;
+        renderWizard();
+        return;
+      }
       if (W.keyChecked === false && !(await confirmBox('연결 확인에 실패했습니다. 그래도 계속할까요? 나중에 설정에서 다시 확인할 수 있습니다.', '계속'))) return;
       if (W.keyChecked === null) checkKey(cfg.openrouter_key, el('span', {}));
       W.step = 2;
@@ -2508,17 +2607,32 @@
   // 모든 AI 버튼은 바로 실행하지 않고 확인을 한 번 받는다. 실행 중에는 진행 창(건수·경과 시간·여러 건이면 중지)을 띄운다.
   const escHtml = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function modelName(sel) { const o = sel && sel.selectedOptions && sel.selectedOptions[0]; return o ? o.textContent : '-'; }
+  // 확인 창 표의 줄: 값이 모델 고르기 칸(select)이면 그 자리에서 바꿀 수 있는 드롭다운(v1.1.10, 사용자 지정 2026-12-03 — AI 쓰는 모든 곳에서 모델 고르기)
+  const confRowsHtml = (rows) => rows.filter(Boolean).map(([k, v], i) => `<tr><th>${escHtml(k)}</th><td>${v instanceof HTMLSelectElement ? `<span id="aiRowSel${i}"></span>` : escHtml(v)}</td></tr>`).join('');
+  function confRowsMount(rows) {
+    rows.filter(Boolean).forEach(([, v], i) => {
+      if (!(v instanceof HTMLSelectElement)) return;
+      const slot = $(`aiRowSel${i}`);
+      if (!slot) return;
+      const sel = el('select', { 'aria-label': '모델', title: '이번 실행에 쓸 모델(바꾸면 화면의 모델 칸도 같이 바뀜)' });
+      [...v.options].forEach((o) => sel.appendChild(el('option', { value: o.value, title: o.title, text: o.textContent })));
+      sel.value = v.value;
+      sel.addEventListener('change', () => { v.value = sel.value; v.dispatchEvent(new Event('change')); });
+      slot.replaceWith(sel);
+    });
+  }
   // kind: 프롬프트를 고르는 작업이면 'synth'(종합·생성) / 'refine'(기록 정제) / 'polish'(다듬기). 없으면 고정 프롬프트 작업.
   // prefer: 이 실행의 처음 고르기 값(예: 스캔 묶음은 '스캔 내용 정리'). 목록에 없으면 작업별 기억값.
   // 확인 없이 바로 실행되던 AI 버튼용 확인 창. scope를 주면 '이 창을 닫을 때까지 다시 묻지 않기'(대화·시험처럼 연달아 누르는 곳)
   const AI_ASK_SKIP = new Set();
   async function aiAsk(title, rows, scope) {
     if (scope && AI_ASK_SKIP.has(scope)) return true;
-    const html = `<div class="ai-conf"><b>${escHtml(title)}</b> — AI로 실행할까요?<table>${rows.filter(Boolean).map(([k, v]) => `<tr><th>${escHtml(k)}</th><td>${escHtml(v)}</td></tr>`).join('')}</table>`
+    const html = `<div class="ai-conf"><b>${escHtml(title)}</b> — AI로 실행할까요?<table>${confRowsHtml(rows)}</table>`
       + `<p class="hint">실행하면 크레딧이 듭니다.</p>`
       + (scope ? '<label class="inline" style="margin:0"><input type="checkbox" id="aiAskSkip"> 이 창을 닫을 때까지 다시 묻지 않기</label>' : '') + '</div>';
     $('modalOk').classList.add('ai-btn');
     const p = modal(html, true, true, 'AI 실행', '취소');
+    confRowsMount(rows);
     let skip = false;
     const cb = $('aiAskSkip');
     if (cb) cb.addEventListener('change', () => { skip = cb.checked; });
@@ -2571,7 +2685,7 @@
         + (mine.length ? `<optgroup label="직접 만든 예시">${mine.map(o).join('')}</optgroup>` : '')
         + areas.map((a) => `<optgroup label="📦 ${escHtml(a)}">${rest.filter((e) => (e.area || '기타') === a).map(o).join('')}</optgroup>`).join('');
     }
-    const html = `<div class="ai-conf"><b>${escHtml(title)}</b> — AI로 실행할까요?<table>${rows.filter(Boolean).map(([k, v]) => `<tr><th>${escHtml(k)}</th><td>${escHtml(v)}</td></tr>`).join('')}`
+    const html = `<div class="ai-conf"><b>${escHtml(title)}</b> — AI로 실행할까요?<table>${confRowsHtml(rows)}`
       + (opts ? `<tr><th>프롬프트</th><td><select id="aiPrompt">${opts}</select></td></tr>` : '')
       + (exOpts ? `<tr><th>예시</th><td><select id="aiExample">${exOpts}</select><div class="muted ai-ex-prev" id="aiExPrev"></div></td></tr>` : '') + '</table>'
       + (['refine', 'polish'].includes(kind) ? `<label class="inline ai-title-lead" title="${escHtml(TITLE_LEAD_TIP)}"><input type="checkbox" id="aiTitleLead"${titleLeadGet() ? ' checked' : ''}> 기록 제목을 넣어 시작 <span class="muted">(예: '방정식의 재구조화 활동을 통해 ~')</span></label>` : '')
@@ -2585,6 +2699,7 @@
     if (wb) $('modalCancel').before(wb);
     // 반환: 취소면 null, 실행이면 { extra(추가 요구 사항), prompt(고른 프롬프트 id), kind }
     const shown = modal(html, true, true, 'AI 실행', '취소');
+    confRowsMount(rows);
     const exSel = $('aiExample');
     if (exSel) {
       const prev = () => { const e = exList.find((x) => x.id === exSel.value); $('aiExPrev').textContent = e ? `${e.text.slice(0, 110)}${e.text.length > 110 ? '…' : ''}` : exSel.value === 'none' ? '예시를 보내지 않습니다.' : '고른 프롬프트에 저장된 예시를 씁니다.'; };
@@ -3503,7 +3618,7 @@
     const used = TRAIT_AREAS.filter(([a]) => !r.design.areas[a].off && (r.design.areas[a].kws.length || r.design.areas[a].case.trim())).map(([, l]) => l);
     const out = await busyRun(btn, `trait${r.id}`, () => aiRun({
       title: '행특 생성', kind: 'trait',
-      rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['자료', `성격 ${r.design.type || '-'} / 영역 ${used.join('·') || '없음'}`], ['목표', `${R.target} Byte`], ['모델', modelName($('recModel'))]],
+      rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['자료', `성격 ${r.design.type || '-'} / 영역 ${used.join('·') || '없음'}`], ['목표', `${R.target} Byte`], ['모델', $('recModel')]],
       warn: '결과는 설계 카드의 결과 묶음 맨 위에 더해집니다(설계는 그대로). 확정은 따로 합니다.',
       wiz: async () => { if (await flushFinal()) openWizardMenu(recWizCtx('trait', r.content || r.orig, r.id)); },
       jobs: [{ run: () => api.ai_record(r.id, $('recModel').value) }],
@@ -3881,7 +3996,7 @@
         const pick = picked();
         if (!pick.length) return;
         const out = await aiRun({ title: o.runTitle, kind: o.kind, prompt: o.pid || undefined, remember: false,
-          rows: [['대상', `${o.where} / ${pick.length}건 (${new Set(pick.map((x) => x.student_no)).size}명)`], ['모델', modelName(model)], ['AI 호출', `${pick.length}번`]],
+          rows: [['대상', `${o.where} / ${pick.length}건 (${new Set(pick.map((x) => x.student_no)).size}명)`], ['모델', model], ['AI 호출', `${pick.length}번`]],
           warn: '기록마다 결과 묶음 맨 위에 더합니다(원문·확정본은 그대로). 확정은 기록마다 합니다.',
           wiz: o.wiz ? () => { closeSheet(); o.wiz(pick); } : null,
           jobs: pick.map((x) => ({ label: `${x.student_no} ${x.name}${x.seq ? ` ${x.seq}회` : ''}`, run: () => api.ai_record(x.id, model.value) })) });
@@ -3947,15 +4062,16 @@
     actionToast(mode === 'append' ? '최종안 뒤에 이어 붙였습니다.' : '최종안으로 채택했습니다.', '되돌리기', async () => { if (await mutate('edit_final', ctx.gid, ctx.item, ctx.sno, prev, ctx.year)) { toast('원래 최종안으로 되돌렸습니다.'); if (R.sno === ctx.sno) loadStudent(true); } }, 20000);
   }
   // ---------- 후보 문장을 최종안에 넣기 ----------
-  // 최종안 칸 높이를 글에 맞춘다(스크롤 없이 한눈에, 한 줄 여유, 최소 170px · 최대 없음). 입력·코드로 넣기·폭 바뀜·접었다 펼침 때 다시 맞춘다.
-  function fitFinalTa(ta) {
+  // 글 칸 높이를 글에 맞춘다(스크롤 없이 한눈에, 한 줄 여유, 최소 min px · 최대 없음). 입력·코드로 넣기·폭 바뀜·접었다 펼침 때 다시 맞춘다.
+  // 최종안 칸, 그리고 글을 눌러 고치는 칸 모두(v1.1.10, 사용자 지정 2026-12-03: 확정 기록 등 눌러 고칠 때 칸 안 스크롤이 생기지 않게)
+  function fitFinalTa(ta, min = 170) {
     const fit = () => {
       if (!ta.isConnected || !ta.offsetWidth) return;
       const cs = getComputedStyle(ta);
       const edge = parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
       const line = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.6 || 24; // 마지막 줄이 잘리지 않게 한 줄 여유
       ta.style.height = 'auto';
-      ta.style.height = `${Math.max(170, Math.ceil(ta.scrollHeight + edge + line))}px`;
+      ta.style.height = `${Math.max(min, Math.ceil(ta.scrollHeight + edge + line))}px`;
     };
     ta.addEventListener('input', fit);
     const onFs = () => { if (!ta.isConnected) { window.removeEventListener('sgb-fs', onFs); return; } requestAnimationFrame(fit); }; // 다시 그려 사라진 칸은 떼어 냄
@@ -4008,8 +4124,9 @@
     if (locked) return body;
     body.addEventListener('click', () => {
       if (String(window.getSelection() || '').trim()) return; // 끌어 고르는 중이면 편집으로 바꾸지 않음
-      const ta = el('textarea', { rows: Math.min(14, Math.max(4, Math.ceil(cd.text.length / 60))), class: 'cand-edit-ta', 'aria-label': '후보 글 고치기' });
+      const ta = el('textarea', { rows: 2, class: 'cand-edit-ta', 'aria-label': '후보 글 고치기' });
       ta.value = cd.text;
+      fitFinalTa(ta, 60);
       const bc = el('span', {}, [bytesEl(bytesOf(cd.text), R.target)]);
       ta.addEventListener('input', () => { bc.replaceChildren(bytesEl(bytesOf(ta.value), R.target)); });
       const save = async () => {
@@ -4047,7 +4164,7 @@
     const what = r.kind === 'existing' ? '기존 완성문 AI 변환(다듬기)' : '원문 AI 변환(정제)';
     const out = await busyRun(btn, `rec${r.id}`, () => aiRun({
       title: what, kind: r.kind === 'existing' ? 'polish' : 'refine',
-      rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['대상', `${r.kind === 'existing' ? '기존 완성문' : `${r.seq}회 기록 원문`}${r.title ? ` / ${r.title}` : ''} (${bytesOf(r.orig)} Byte)`], ['모델', modelName($('recModel'))]],
+      rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['대상', `${r.kind === 'existing' ? '기존 완성문' : `${r.seq}회 기록 원문`}${r.title ? ` / ${r.title}` : ''} (${bytesOf(r.orig)} Byte)`], ['모델', $('recModel')]],
       warn: '결과는 이 기록의 결과 묶음 맨 위에 더해집니다(원문·이전 결과는 그대로). 확정은 따로 합니다.',
       wiz: async () => { if (await flushFinal()) openWizardMenu(recWizCtx(r.kind === 'existing' ? 'polish' : 'refine', r.orig, r.id)); },
       jobs: [{ run: () => api.ai_record(r.id, $('recModel').value) }],
@@ -4063,7 +4180,7 @@
     if (!recs.length) return;
     const out = await busyRun(btn, `recs${R.sno}`, () => aiRun({
       title: '선택 기록 AI 변환(정제)', kind: 'refine',
-      rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['대상', `기록 ${recs.length}건 (${recs.map((r) => `${r.seq}회`).join(', ')})`], ['모델', modelName($('recModel'))]],
+      rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['대상', `기록 ${recs.length}건 (${recs.map((r) => `${r.seq}회`).join(', ')})`], ['모델', $('recModel')]],
       warn: '기록마다 원문 변환 결과를 하나씩 결과 묶음에 더합니다. 확정은 기록마다 따로 합니다.',
       jobs: recs.map((r) => ({ label: `${r.seq}회${r.title ? ` ${r.title}` : ''}`, run: () => api.ai_record(r.id, $('recModel').value) })),
     }));
@@ -4276,7 +4393,7 @@
       if (!(await flushFinal())) return;
       const out = await busyRun(polishBtn, `synth${R.sno}`, () => aiRun({
         title: '최종안 다듬기', kind: 'polish',
-        rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['최종안', `${bytesOf(ta.value)} Byte → 목표 ${R.target} Byte`], ['모델', modelName($('recModel'))]],
+        rows: [['학생', `${R.view.student.name} / ${R.slot.label}`], ['최종안', `${bytesOf(ta.value)} Byte → 목표 ${R.target} Byte`], ['모델', $('recModel')]],
         warn: `${DROP_WARN} 최종안 자체는 바뀌지 않고 후보로 만듭니다.`,
         jobs: [{ run: () => api.ai_polish_final(R.slot.group_id, R.slot.item, R.sno, $('recModel').value) }],
       }));
@@ -4368,7 +4485,8 @@
     row.append(head, text);
     if (!ro) text.addEventListener('click', () => {
       if (String(window.getSelection() || '').trim()) return; // 끌어 고르는 중이면 편집으로 바꾸지 않음
-      const ta = el('textarea', { rows: 4, value: r.content });
+      const ta = el('textarea', { rows: 2, value: r.content });
+      fitFinalTa(ta, 60);
       const save = el('button', { type: 'button', class: 'small primary', text: '저장', onclick: async () => {
         if (ta.value.trim() === r.content.trim()) { loadStudent(true); return; }
         if (await mutate('update_record', r.id, { content: ta.value })) { toast('확정본을 고쳤습니다(왼쪽 기록도 같이 바뀝니다).'); loadStudent(true); }
@@ -5346,6 +5464,9 @@
     ts.appendChild(el('option', { value: '0', text: `태그 없음 (${TV.data.untagged}건)`, selected: TV.tag === 0 }));
   }
   function tvRenderTags() {
+    return keepScrollAt($('tvTags'), `${ys.year}`, tvRenderTagsNow);
+  }
+  function tvRenderTagsNow() {
     const box = $('tvTags');
     const q0 = box.querySelector('input.search');
     const keepQ = q0 ? q0.value : '';
@@ -5436,6 +5557,10 @@
     return `${it} / ${r.group_name}`;
   }
   function tvRenderMain(focusFrom) {
+    if (focusFrom !== undefined) return tvRenderMainNow(focusFrom); // 고친 기록으로 옮겨 가는 경우는 그 자리로
+    return keepScrollAt($('tvMain'), `${ys.year}:${TV.tag}:${JSON.stringify(TV.flt)}`, () => tvRenderMainNow(focusFrom));
+  }
+  function tvRenderMainNow(focusFrom) {
     const main = $('tvMain');
     main.innerHTML = '';
     TV.slotUI.clear();
@@ -5533,9 +5658,8 @@
     const ta = el('textarea', { class: 'tv-ta', rows: 2, 'aria-label': `${who} 내용` });
     ta.value = st.draft.content;
     ta.readOnly = !can;
-    const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 420) + 'px'; };
-    requestAnimationFrame(fit);
-    ta.addEventListener('input', () => { if (ta.readOnly) return; st.draft.content = ta.value; fit(); tvMark(st); tvSaveSummary(); });
+    fitFinalTa(ta, 48);
+    ta.addEventListener('input', () => { if (ta.readOnly) return; st.draft.content = ta.value; tvMark(st); tvSaveSummary(); });
     ta.addEventListener('blur', () => { if (tvHasDiff(st) && !(st.err && st.err.code)) tvSave(r.id); });
     // 날짜·활동명: 펼쳐서 고친다
     const metaEdit = el('div', { class: 'tv-meta-edit', hidden: true });
@@ -5600,7 +5724,7 @@
     if (!(await leaveOk())) return;
     const out = await busyRun(btn, `tvrec${r.id}`, () => aiRun({
       title: r.kind === 'existing' ? '기존 완성문 AI 변환(다듬기)' : '원문 AI 변환(정제)', kind: tvKind(r),
-      rows: [['학생', `${r.name} / ${tvSrcLabel(r)}`], ['대상', `${r.kind === 'existing' ? '기존 완성문' : `${r.seq || ''}회 기록 원문`}${r.title ? ` / ${r.title}` : ''} (${bytesOf(r.orig)} Byte)`], ['모델', modelName(tvModel())]],
+      rows: [['학생', `${r.name} / ${tvSrcLabel(r)}`], ['대상', `${r.kind === 'existing' ? '기존 완성문' : `${r.seq || ''}회 기록 원문`}${r.title ? ` / ${r.title}` : ''} (${bytesOf(r.orig)} Byte)`], ['모델', tvModel()]],
       warn: '결과는 이 기록의 결과 묶음 맨 위에 더해집니다(원문·이전 결과는 그대로). 확정은 따로 합니다.',
       wiz: () => tvWizard(r),
       jobs: [{ run: () => api.ai_record(r.id, tvModel().value) }],
@@ -5615,7 +5739,7 @@
     const kinds = new Set(recs.map((r) => r.kind));
     const out = await busyRun(btn, 'tvrecs', () => aiRun({
       title: '선택 기록 AI 변환', kind: kinds.size === 1 && kinds.has('existing') ? 'polish' : 'refine',
-      rows: [['대상', `${new Set(recs.map((r) => r.student_no)).size}명 ${recs.length}건`], ['모델', modelName(tvModel())], ['AI 호출', `${recs.length}번`]],
+      rows: [['대상', `${new Set(recs.map((r) => r.student_no)).size}명 ${recs.length}건`], ['모델', tvModel()], ['AI 호출', `${recs.length}번`]],
       warn: '기록마다 결과 묶음 맨 위에 더합니다(원문·확정본은 그대로). 확정은 기록마다 합니다.',
       wiz: () => tvWizard(recs[0]),
       jobs: recs.map((r) => ({ label: `${r.student_no} ${r.name}`, run: () => api.ai_record(r.id, tvModel().value) })),
@@ -5659,7 +5783,8 @@
         const body = el('div', { class: 'cand-body', text: b.text });
         const foot = el('div', { class: 'rcard-foot' });
         const editBox = el('div', { class: 'cand-edit', hidden: true });
-        const ta = el('textarea', { class: 'cand-edit-ta', rows: 4, 'aria-label': '고쳐서 확정할 글' });
+        const ta = el('textarea', { class: 'cand-edit-ta', rows: 2, 'aria-label': '고쳐서 확정할 글' });
+        fitFinalTa(ta, 90);
         editBox.append(ta, el('div', { class: 'cand-edit-foot' }, [el('span', { class: 'muted', text: '고친 뒤 [확정]을 누르세요. 원래 결과는 그대로 남습니다.' }), el('span', { class: 'spacer' }),
           el('button', { type: 'button', class: 'small', text: '취소', onclick: () => { editBox.hidden = true; body.hidden = false; foot.hidden = false; } }),
           el('button', { type: 'button', class: "small btn-confirm", text: '✔ 확정', onclick: () => { if (!ta.value.trim()) { toast('확정할 글이 비어 있습니다.'); return; } act(() => mutate('confirm_record', r.id, ta.value.trim()), '고친 글로 확정했습니다. 항목별 기록의 확정 기록에도 들어갔습니다.'); } })]));
@@ -5667,7 +5792,7 @@
           el('button', { type: 'button', class: "small btn-confirm", disabled: !can || (r.confirmed && b.text === r.content), text: '✔ 이걸로 확정',
             onclick: () => act(() => mutate('confirm_record', r.id, b.text), '기록을 확정했습니다. 항목별 기록의 확정 기록에도 들어갔습니다.') }),
           el('button', { type: 'button', class: 'small', disabled: !can, text: '고쳐서 확정', title: '이 글을 이 자리에서 고친 뒤 확정합니다',
-            onclick: () => { ta.value = b.text; editBox.hidden = false; body.hidden = true; foot.hidden = true; ta.style.height = `${Math.min(Math.max(ta.scrollHeight + 2, 90), 420)}px`; ta.focus(); } }),
+            onclick: () => { editBox.hidden = false; body.hidden = true; foot.hidden = true; ta.value = b.text; ta.focus(); } }),
           el('span', { class: 'spacer' }),
           candDelBtn(b, !can, () => renderTagView(true), tvOp) || '',
           menuBox('⋯', [
@@ -6111,7 +6236,7 @@
   }
   async function twRunTrial(rec, chain, parentId, model, btn) {
     if (!(chain.steps[0].prompt || '').trim()) { toast('프롬프트(지침)를 입력해 주세요.'); return; }
-    if (!(await aiAsk(parentId ? '이어서 고치기' : '시험 변환', [['기록', twRecLabel(rec)], ['모델', modelName(model)], ['AI 호출', '1번'],
+    if (!(await aiAsk(parentId ? '이어서 고치기' : '시험 변환', [['기록', twRecLabel(rec)], ['모델', model], ['AI 호출', '1번'],
       ...(parentId ? [['보내는 글', `처음부터 대화 ${chain.steps.length}단계 전체(길어질수록 토큰이 크게 늘어남)`]] : [])], 'tw'))) return;
     if (!(await twFlushOrWarn())) return;
     const out = await busyRun(btn, `tw${rec.id}`, () => aiRun({ title: parentId ? '이어서 고치기' : '시험 변환', skipConfirm: true,
@@ -6216,7 +6341,7 @@
       };
       const run = async () => {
         if (SK.running) return;
-        if (!(await aiAsk('스킬화', [['기록', o.label], ['모델', modelName(model)], ['AI 호출', `최대 ${SKILL_TRIES * 6}번(시도마다 5번, 요청 분석이 빠지면 6번 / 통과하면 멈춤)`]]))) return;
+        if (!(await aiAsk('스킬화', [['기록', o.label], ['모델', model], ['AI 호출', `최대 ${SKILL_TRIES * 6}번(시도마다 5번, 요청 분석이 빠지면 6번 / 통과하면 멈춤)`]]))) return;
         SK.running = true; draw();
         try {
           let prev = SK.tries.length ? prevOf(SK.tries[SK.tries.length - 1]) : null;
@@ -6235,7 +6360,7 @@
         } finally { SK.running = false; pickBest(); draw(); }
       };
       const reverify = async (text) => {
-        if (!(await aiAsk('고친 프롬프트 검증', [['기록', o.label], ['모델', modelName(model)], ['AI 호출', '4번(변환 2 + 채점 2)']]))) return;
+        if (!(await aiAsk('고친 프롬프트 검증', [['기록', o.label], ['모델', model], ['AI 호출', '4번(변환 2 + 채점 2)']]))) return;
         const base = cur();
         const a = { no: SK.tries.length + 1, prompt: text, example: base ? base.example : '', checks: [], pass: false, edited: true, exRe: base && base.prompt === text,
           analysis: base ? base.analysis : [], excluded: base ? base.excluded : [] };
@@ -7016,7 +7141,7 @@
   }
   async function cwSend(chain, parent, model, btn) {
     if (!(chain.steps[0].prompt || '').trim() && !(chain.steps[0].request || '').trim()) { toast('메시지를 입력하세요.'); return; }
-    if (!(await aiAsk(parent ? '이어서 고치기' : '대화 시작', [['자료', CW.mode === 'record' ? `'${CW.tagName}' 태그 기록` : '붙여넣은 글'], ['모델', modelName(model)], ['AI 호출', '1번'],
+    if (!(await aiAsk(parent ? '이어서 고치기' : '대화 시작', [['자료', CW.mode === 'record' ? `'${CW.tagName}' 태그 기록` : '붙여넣은 글'], ['모델', model], ['AI 호출', '1번'],
       ...(parent ? [['보내는 글', `처음부터 대화 ${chain.steps.length}단계 전체(길어질수록 토큰이 크게 늘어남)`]] : [])], 'cw'))) return;
     if (CW.mode === 'record') {
       if (!CW.rid) { toast('기록을 고르세요.'); return; }
@@ -7063,7 +7188,7 @@
         after: (r) => twAfterConfirm(r, CW.tag) });
       return;
     }
-    if (!(await aiAsk('프롬프트 제작', [['재료', `대화 ${cur.chain.steps.length}단계`], ['모델', modelName(model)], ['AI 호출', '1번']]))) return;
+    if (!(await aiAsk('프롬프트 제작', [['재료', `대화 ${cur.chain.steps.length}단계`], ['모델', model], ['AI 호출', '1번']]))) return;
     const out = await aiRun({ title: '프롬프트 제작', skipConfirm: true, jobs: [{ label: '대화 종합', run: () => api.prompt_compose(cur.chain, model.value) }] });
     if (!out || !out.done) return;
     const rc = CW.mode === 'paste' && CW.ctx && CW.ctx.rec ? CW.ctx.rec : null;
@@ -7175,7 +7300,7 @@
           el('button', { type: 'button', class: 'primary ai-btn', text: 'AI로 정교하게 만들기', onclick: async () => {
             const name = nameIn.value.trim() || `${ctx && ctx.tagName ? ctx.tagName : spec.subject || '양식'} 프롬프트`;
             const ex = exIn.value;
-            if (!(await aiAsk('프롬프트 만들기(양식)', [['재료', '양식 칸 내용'], ['모델', modelName(wizModel)], ['AI 호출', '1번']]))) return;
+            if (!(await aiAsk('프롬프트 만들기(양식)', [['재료', '양식 칸 내용'], ['모델', wizModel], ['AI 호출', '1번']]))) return;
             const out = await aiRun({ title: '프롬프트 만들기(양식)', skipConfirm: true, jobs: [{ label: '양식 → 프롬프트', run: () => api.prompt_form_ai(spec, wizModel.value) }] });
             if (!out || !out.done) return;
             const res = out.results[0];
@@ -7226,6 +7351,9 @@
     return s ? s.label : '(담당 없음)';
   }
   function renderInboxList() {
+    return keepScrollAt($('ibList'), 'list', renderInboxListNow);
+  }
+  function renderInboxListNow() {
     const box = $('ibList');
     box.innerHTML = '';
     box.appendChild(el('button', { type: 'button', class: 'primary edit-only', style: 'width:100%;margin-bottom:10px', text: '+ 새 자료 묶음', onclick: newBatch }));
@@ -7339,6 +7467,9 @@
       class: i === idx ? 'active' : i < idx ? (i === 2 && !refined ? 'skipped' : 'done') : '', 'data-stage': ['import', 'match', 'refine', 'review', 'sent'][i], stepText: t })));
   }
   function renderBatch() {
+    return keepScrollAt($('ibMain'), `${IB.bid}:${IB.view && IB.view.batch.stage}`, renderBatchNow);
+  }
+  function renderBatchNow() {
     const m = $('ibMain');
     m.innerHTML = '';
     m.appendChild(ibGuide(true));
@@ -7734,7 +7865,7 @@
       el('label', { class: 'inline', style: 'margin:0' }, ['모델', model]),
       el('label', { class: 'inline', style: 'margin:0' }, [el('input', { type: 'checkbox', checked: IB.sel.size && IB.sel.size === rows.length, onchange: (e) => { IB.sel = new Set(e.target.checked ? rows.map((r) => r.id) : []); renderBatch(); } }), '전체 선택']),
       (() => { const yet = rows.filter((r) => !(r.cands || []).length); return el('button', { type: 'button', disabled: !yet.length, title: '정제 결과가 아직 없는 행만 고릅니다', text: `정제 안 한 행만 선택 (${yet.length})`, onclick: () => { IB.sel = new Set(yet.map((r) => r.id)); renderBatch(); } }); })(),
-      el('button', { type: 'button', class: 'primary ai-btn', disabled: !IB.sel.size, text: `선택 ${IB.sel.size}건 정제`, onclick: () => refineRows(rows.filter((r) => IB.sel.has(r.id)), model.value, null, modelName(model)) }),
+      el('button', { type: 'button', class: 'primary ai-btn', disabled: !IB.sel.size, text: `선택 ${IB.sel.size}건 정제`, onclick: () => refineRows(rows.filter((r) => IB.sel.has(r.id)), model, null, modelName(model)) }),
       el('span', { class: 'spacer' }),
       el('span', { class: 'hint', style: 'margin:0', text: `${slotLabel(b.group_id, b.item)}의 '정제' 지침을 씁니다. AI에는 명렬의 학번·이름은 보내지 않습니다(본문에 적힌 이름은 그대로 갑니다).` }),
     ]));
@@ -7748,7 +7879,7 @@
         el('button', { type: 'button', class: usingOrig ? 'on' : '', text: '원문', onclick: async () => { if (await mutate('inbox_use_cand', r.id, null)) loadBatch(); } }),
         ...r.cands.map((cd, i) => el('button', { type: 'button', class: !usingOrig && r.used_text === cd.text ? 'on' : '', text: `정제 ${i + 1}`, onclick: async () => { if (await mutate('inbox_use_cand', r.id, cd.id)) loadBatch(); } }))]);
       const btn = el('button', { type: 'button', class: 'small ai-btn', text: r.cands.length ? '다시 정제' : '정제(AI)' });
-      btn.addEventListener('click', () => refineRows([r], model.value, btn, modelName(model)));
+      btn.addEventListener('click', () => refineRows([r], model, btn, modelName(model)));
       // 정제 결과 칸: 정제한 내용을 골랐을 때만 보이고, 원문을 쓰면 비워 둔다(원문이 그대로 들어간다는 안내만)
       const refined = usingOrig ? el('div', { class: 'rcard-body rcard-empty', text: r.cands.length ? '원문을 고름 — 원문이 그대로 들어갑니다' : '정제하지 않음 — 원문이 그대로 들어갑니다' })
         : el('div', { class: 'rcard-body', text: r.text });
@@ -7779,11 +7910,11 @@
     if (saved) return saved;
     return b.source === 'scan' ? 'scan' : '';
   }
-  async function refineRows(rows, modelIndex, btn, modelLabel) {
+  async function refineRows(rows, modelSel, btn, modelLabel) { // modelSel: 모델 고르기 칸(확인 창에서 바꿀 수 있음)
     if (!rows.length) return;
     const b = IB.view.batch;
     // 스캔 PDF 묶음은 처음 값이 '스캔 내용 정리', 묶음마다 마지막에 고른 프롬프트를 기억
-    const conf = await aiConfirm('Inbox 자료 정제', [['묶음', `${b.title} → ${slotLabel(b.group_id, b.item)}`], ['대상', `${rows.length}건 (${new Set(rows.map((r) => r.student_no)).size}명)`], ['모델', modelLabel || '-']],
+    const conf = await aiConfirm('Inbox 자료 정제', [['묶음', `${b.title} → ${slotLabel(b.group_id, b.item)}`], ['대상', `${rows.length}건 (${new Set(rows.map((r) => r.student_no)).size}명)`], ['모델', modelSel]],
       '원문은 그대로 남습니다. 정제 후보는 행마다 최근 3개까지 보관하고, 넘으면 가장 오래된 후보를 지웁니다. 새 정제 결과를 보낼 내용으로 바로 골라 둡니다.', 'refine', ibPromptPref(b));
     if (conf && ibPromptKeyUse(b)) localStorage.setItem(ibPromptKey(b), conf.prompt || '');
     if (!conf) return;
@@ -7793,7 +7924,7 @@
     try {
       const failedIds = [];
       out = await aiRun({ title: 'Inbox 자료 정제', skipConfirm: true, extra: conf.extra, prompt: conf.prompt, example: conf.example, kind: 'refine', remember: !ibPromptKeyUse(b),
-        jobs: rows.map((r) => ({ label: `${r.name || r.student_no || ''} ${(r.content || '').slice(0, 16)}`.trim(), run: () => api.ai_inbox_row(r.id, modelIndex), onFail: () => failedIds.push(r.id) })),
+        jobs: rows.map((r) => ({ label: `${r.name || r.student_no || ''} ${(r.content || '').slice(0, 16)}`.trim(), run: () => api.ai_inbox_row(r.id, modelSel.value), onFail: () => failedIds.push(r.id) })),
         after: (o) => { out = o; o.retry = [...failedIds, ...o.notRun.map((i) => rows[i].id)]; } });
     } finally { await jobEnd(); if (btn && btn.isConnected) { btn.disabled = false; btn.classList.remove('busy-btn'); } }
     refreshBalance();
@@ -8013,14 +8144,14 @@
     const ready = await call('clova_ready');
     if (!ready) return;
     if (!ready.ready) {
-      const go = await modal(stepsHtml('스캔 PDF를 읽으려면 키가 필요합니다', [['CLOVA OCR 키(기본)', `네이버 클라우드 플랫폼에 가입하고 CLOVA OCR을 설정한 뒤, 설정 › 연결·모델에 ${escHtml(ready.missing.join(', '))}를 넣어 주세요.`], ['OpenRouter API 키만 있으면', 'Qwen만(시험 기능)으로 읽을 수 있습니다.'], ['가입·발급 안내', '설정 › 연결·모델 화면에 순서대로 적어 두었습니다. 아래 [설정으로 가기]를 누르세요.']]), true, true, '설정으로 가기');
+      const go = await modal(stepsHtml('스캔 PDF를 읽으려면 키가 필요합니다', [['CLOVA OCR 키(기본)', `네이버 클라우드 플랫폼에 가입하고 CLOVA OCR을 설정한 뒤, 설정 › 연결·모델에 ${escHtml(ready.missing.join(', '))}를 넣어 주세요.`], ['OpenRouter API 키만 있으면', 'Gemini나 Qwen(그림을 보는 AI)으로 읽을 수 있습니다.'], ['가입·발급 안내', '설정 › 연결·모델 화면에 순서대로 적어 두었습니다. 아래 [설정으로 가기]를 누르세요.']]), true, true, '설정으로 가기');
       if (go) { showPanel('settings'); showSettingsTab('conn'); $('clovaGuide').open = true; $('clovaGuide').scrollIntoView(); }
       return;
     }
     const r = await call('inbox_scan_pick', b.id, dropArg());
     if (!r) return;
     SC.starts = null;
-    SC.mode = null; SC.mask = null; SC.startBid = null; // 새 PDF는 CLOVA만·설정의 가림 비율로 다시(Codex v1 F2)
+    SC.engines = null; SC.mask = null; SC.startBid = null; // 새 PDF는 처음 엔진·설정의 가림 비율로 다시(Codex v1 F2)
     loadBatch();
   }
   function renderScan(body) {
@@ -8060,15 +8191,20 @@
           g.ext_no || g.ext_name ? el('span', { class: 'tag', text: `읽은 값: ${g.ext_no || '학번?'} ${g.ext_name || '이름?'}` }) : el('span', { class: 'tag warn-tag', text: '학번·이름을 읽지 못함' }),
           el('span', { class: 'muted', text: `${g.pages.map((x) => x + 1).join('·')}쪽` })]));
         const isSkip = skip.has(p);
-        const rv = r.mode === 'hybrid' ? r.review[p] : null;
-        const needText = !rv ? '' : rv.ai_error ? 'Qwen 실패 / CLOVA 글 사용' : rv.big && rv.left ? (rv.merged ? 'AI 조합 글 있음, 확인 필요' : '통째로 검토 필요') : rv.left ? `${rv.left}개 검토 필요` : '';
+        const rv = (r.review || [])[p] || null; // 두 엔진으로 읽었을 때만
+        const L = (e) => (r.labels || {})[e] || e;
+        const using = rv && rv.pick && !['edit', 'legacy', 'frozen'].includes(rv.pick) ? L(rv.pick) : '';
+        const needText = !rv ? '' : rv.errors.length ? `${rv.errors.map(L).join('·')} 실패${using ? ` / ${using} 글 사용` : ''}`
+          : rv.need ? `확인 필요 (비슷한 정도 ${Math.round((rv.ratio || 0) * 100)}%${rv.merged ? ', AI 조합 글 있음' : ''})` : '';
         const toggleSkip = () => { if (isSkip) SC.skipped = SC.skipped.filter((x) => x !== p); else SC.skipped.push(p); renderBatch(); };
         list.appendChild(el('div', { class: 'ref-card', style: isSkip ? 'opacity:.5' : '' }, [
           el('div', { class: 'rcard-head', style: 'flex-wrap:wrap' }, [el('b', { text: `${p + 1}쪽` }),
             el('label', { class: 'inline', style: 'margin:0' }, [el('input', { type: 'checkbox', disabled: p === 0, checked: p === 0 || starts.has(p), onchange: (e) => { if (e.target.checked) SC.starts.push(p); else SC.starts = SC.starts.filter((x) => x !== p); renderBatch(); } }), '여기서 새 학생']),
             needText ? el('span', { class: 'review-need', text: needText }) : null,
-            rv && rv.left ? el('button', { type: 'button', class: 'small', text: '검토 및 수정', onclick: () => showDiffReview(b.id, p) })
-              : el('button', { type: 'button', class: 'small', text: '원본 보기', onclick: () => showOriginal(b.id, [p], { grouping: true, hybrid: !!(rv && !rv.ai_error) }) }),
+            rv ? el('button', { type: 'button', class: 'small' + (rv.need ? ' primary' : ''), text: rv.need ? '확인하고 고르기' : '두 결과 보기', title: '두 엔진의 쪽 전체 글을 원본과 나란히 보고 고릅니다', onclick: () => showDiffReview(b.id, p) })
+              : el('button', { type: 'button', class: 'small', text: '원본 보기', onclick: () => showOriginal(b.id, [p], { grouping: true }) }),
+            rv && using && !rv.need && !rv.errors.length ? el('span', { class: 'tag', text: `${using} 글${rv.auto ? '' : ' (고름)'}` }) : '',
+            rv && ['frozen', 'legacy'].includes(rv.pick) ? el('span', { class: 'tag', title: '이전 버전에서 만든 이 쪽 글을 그대로 씁니다. [두 결과 보기]에서 새로 고를 수 있습니다', text: rv.picked_before ? '예전에 고른 글' : '예전 버전 글' }) : '',
             (r.edited || []).includes(p) ? el('span', { class: 'tag', text: '직접 고침' }) : null,
             (r.layouts || [])[p] && r.layouts[p].cols === 2 ? el('span', { class: 'tag', text: '2단으로 읽음' }) : null,
             (r.layouts || [])[p] && r.layouts[p].warn ? el('span', { class: 'tag warn-tag', text: `기울어짐 약 ${Math.abs(Math.round(r.layouts[p].measured))}° — 다시 스캔 권장` }) : null,
@@ -8083,11 +8219,11 @@
       summary.append(el('b', { text: `${r.groups.filter((g) => !g.empty).length}명분` }), el('span', { class: 'muted', text: ` / 뺀 쪽 ${SC.skipped.length}개` }));
     })();
   }
-  const OCR_MODES = [
-    // 순서·기본값: CLOVA만(기본) → Qwen만(시험 기능) → 하이브리드(사용자 지정 2026-11-22)
-    ['clova', 'CLOVA만 이용 (기본)', 'CLOVA OCR 하나로 읽습니다. 대부분의 학습지는 이것으로 충분합니다.'],
-    ['ai', 'Qwen만 (시험 기능)', 'CLOVA 키 없이 Qwen AI(그림을 보는 AI)로 읽습니다. 손글씨 정확도는 아직 검증 중입니다.'],
-    ['hybrid', '하이브리드', '원본 인식이 어려워(흐린 손글씨·작은 글씨·표·그림) 세밀한 확인이 필요할 때. 다르게 읽은 곳만 원본을 보며 고릅니다(시간·비용 더 듦).'],
+  // 읽을 엔진(v1.1.10, 사용자 지정 2026-12-03): 셋 중 하나(단독) 또는 둘(하이브리드, 쪽 전체를 나란히 비교). 먼저 고른 것이 기본
+  const OCR_ENGINES = [
+    ['clova', 'CLOVA', '네이버 CLOVA OCR. 인쇄 글자·또박또박 쓴 손글씨에 빠릅니다. 흘려 쓴 글씨·원고지는 약합니다.'],
+    ['gemini', 'Gemini', 'Google Gemini 3.1 Flash Lite(그림을 보는 AI). 흐린 손글씨·표에 강한 편입니다. 쪽당 약 3원.'],
+    ['qwen', 'Qwen', 'Qwen3 VL(그림을 보는 AI). 손으로 그린 그림도 설명합니다. 쪽당 약 1~3원.'],
   ];
   function renderScanStart(body, b, sc) {
     const box = el('div', {});
@@ -8095,13 +8231,16 @@
     (async () => {
       const ready = await call('clova_ready');
       if (!ready) return;
-      const can = { clova: ready.clova, ai: ready.openrouter, hybrid: ready.clova && ready.openrouter };
+      const can = { clova: ready.clova, qwen: ready.openrouter, gemini: ready.openrouter };
       // 다른 묶음(새 PDF)을 열면 처음 값으로, 같은 묶음을 다시 열 때만 앞 선택 유지(Codex v1 F2)
-      if (SC.startBid !== b.id) { SC.startBid = b.id; SC.mode = null; SC.mask = null; }
-      if (!SC.mode || !can[SC.mode]) SC.mode = can.clova ? 'clova' : can.ai ? 'ai' : 'hybrid'; // 기본은 CLOVA만
-      // 이미 Qwen에 보낸 쪽이 있으면 서버는 처음 가림 비율을 그대로 쓴다 → 화면도 그 값으로 고정
-      const aiSent = ((sc.ai && sc.ai.pages) || []).some((x) => x);
-      const lockedMask = aiSent ? +((sc.ai && sc.ai.mask) || 0) : null;
+      if (SC.startBid !== b.id) { SC.startBid = b.id; SC.engines = null; SC.mask = null; SC.vmodels = {}; }
+      if (!SC.engines) SC.engines = (sc.engines && sc.engines.length ? sc.engines : [can.clova ? 'clova' : 'gemini']).filter((e) => can[e]);
+      SC.engines = SC.engines.filter((e) => can[e]);
+      const visOf = () => SC.engines.filter((e) => e !== 'clova');
+      const slotOf = (e) => (e === 'gemini' ? sc.gem : sc.ai) || {};
+      // 이미 그림 AI에 보낸 쪽이 있으면 서버는 처음 가림 비율을 그대로 쓴다 → 화면도 그 값으로 고정
+      const sentSlot = ['qwen', 'gemini'].map(slotOf).find((x) => (x.pages || []).some((p) => p));
+      const lockedMask = sentSlot ? +(sentSlot.mask || 0) : sc.vmask != null ? +sc.vmask : null; // 읽을 단을 바꿔 지웠어도 묶음 가림 비율 유지(서버와 같음)
       if (lockedMask != null) SC.mask = lockedMask;
       else if (SC.mask == null) SC.mask = ready.mask;
       const noKey = !ready.clova && !ready.openrouter;
@@ -8115,15 +8254,30 @@
       per.addEventListener('input', upd);
       upd();
       const modeGrid = el('div', { class: 'ocr-modes' }); // 넓은 창에서는 세 상자를 나란히(한 화면에 [OCR 시작]까지 보이게)
-      const modeBox = el('div', { class: 'wsection' }, [el('h3', { text: '읽는 방식' }), modeGrid]);
-      OCR_MODES.forEach(([m, label, desc]) => {
-        const why = can[m] ? '' : m === 'clova' ? ' — CLOVA 키가 없습니다' : m === 'ai' ? ' — OpenRouter 키가 없습니다' : ` — ${!ready.clova ? 'CLOVA' : 'OpenRouter'} 키가 없습니다`;
-        // 선택지마다 상자: 첫 줄 이름, 다음 줄 설명. 고른 상자는 초록 테두리 + '✓ 선택함'(CSS :has)
-        modeGrid.appendChild(el('label', { class: 'ocr-mode' + (can[m] ? '' : ' off') }, [
-          el('input', { type: 'radio', name: 'ocrMode', value: m, checked: SC.mode === m, disabled: !can[m], onchange: () => { SC.mode = m; drawOpts(); } }),
-          el('span', { class: 'ocr-mode-text' }, [el('span', { class: 'ocr-mode-head' }, [el('b', { class: 'ocr-mode-name', text: label }), el('span', { class: 'ocr-mode-on', text: '✓ 선택함' })]),
-            el('span', { class: 'ocr-mode-desc', text: `${desc}${why}` })])]));
-      });
+      const modeNote = el('p', { class: 'hint', style: 'margin:6px 0 0' });
+      const modeBox = el('div', { class: 'wsection' }, [el('h3', { text: '읽을 엔진 (하나 또는 둘)' }), modeGrid, modeNote]);
+      const drawEngines = () => {
+        modeGrid.innerHTML = '';
+        OCR_ENGINES.forEach(([e, label, desc]) => {
+          const on = SC.engines.includes(e);
+          const why = can[e] ? '' : e === 'clova' ? ' — CLOVA 키가 없습니다' : ' — OpenRouter 키가 없습니다';
+          const full = !on && SC.engines.length >= 2;
+          const rank = SC.engines.indexOf(e);
+          modeGrid.appendChild(el('label', { class: 'ocr-mode' + (can[e] ? '' : ' off') + (full ? ' full' : ''), title: full ? '엔진은 두 개까지 고를 수 있습니다. 하나를 먼저 빼세요.' : '' }, [
+            el('input', { type: 'checkbox', checked: on, disabled: !can[e] || full, onchange: (ev) => {
+              if (ev.target.checked) SC.engines.push(e); else SC.engines = SC.engines.filter((x) => x !== e);
+              drawEngines(); drawOpts();
+            } }),
+            el('span', { class: 'ocr-mode-text' }, [el('span', { class: 'ocr-mode-head' }, [el('b', { class: 'ocr-mode-name', text: label }),
+              el('span', { class: 'ocr-mode-on', text: SC.engines.length === 2 ? (rank === 0 ? '✓ 기본' : '✓ 비교') : '✓ 선택함' })]),
+              el('span', { class: 'ocr-mode-desc', text: `${desc}${why}` })])]));
+        });
+        const n = SC.engines.length;
+        modeNote.textContent = n === 0 ? '엔진을 하나 이상 고르세요.'
+          : n === 1 ? `${ENG_LABEL[SC.engines[0]]} 하나로 읽습니다. 하나 더 고르면 두 결과를 쪽마다 나란히 비교할 수 있습니다(시간·비용 더 듦).`
+            : `${ENG_LABEL[SC.engines[0]]}(기본)와 ${ENG_LABEL[SC.engines[1]]}로 따로 읽어 쪽마다 나란히 보여 줍니다. 고르지 않은 쪽은 먼저 고른 ${ENG_LABEL[SC.engines[0]]} 글을 쓰고, 두 결과가 많이 다른 쪽은 '확인 필요'로 표시합니다.`;
+        if (startBtn) startBtn.disabled = noKey || !n;
+      };
       if (noKey) modeBox.appendChild(el('p', { class: 'warn' }, ['CLOVA OCR 키와 OpenRouter API 키가 모두 없어 읽을 수 없습니다. 키를 넣은 뒤 다시 여세요. ',
         el('button', { type: 'button', class: 'small', text: '설정으로 가기', onclick: () => { showPanel('settings'); showSettingsTab('conn'); $('clovaGuide').open = true; $('clovaGuide').scrollIntoView(); } })]));
       else if (!ready.clova || !ready.openrouter) modeBox.appendChild(el('p', { class: 'hint', text: '키는 설정 › 연결·모델에서 넣습니다.' }));
@@ -8135,17 +8289,43 @@
         el('input', { type: 'radio', name, value: k, checked: cur === k, onchange: () => set(k) }),
         el('span', { class: 'ocr-mode-text' }, [el('span', { class: 'ocr-mode-head' }, [el('b', { class: 'ocr-mode-name', text: t }), el('span', { class: 'ocr-mode-on', text: '✓' })]),
           el('span', { class: 'ocr-mode-desc', text: short[k] })])])));
+      // 읽을 단을 바꾸면 그림 AI가 읽은 쪽은 지우고 다시 읽는다(그림 범위가 달라짐) — 시작 전에 미리 알림(2차 검토 6)
+      const sideNote = el('div', { class: 'warn', style: 'margin-top:8px', hidden: true });
+      const sideChanged = () => (SC.side || 'both') !== (sc.side || 'both');
+      const visSentN = () => ['qwen', 'gemini'].reduce((n, e) => n + (slotOf(e).pages || []).filter((x) => x).length, 0);
+      const drawSideNote = () => {
+        const n = visSentN();
+        sideNote.hidden = !(sideChanged() && n);
+        sideNote.textContent = `읽을 단을 바꾸면 그림 AI가 이미 읽은 ${n}쪽을 지우고 다시 읽습니다(쪽당 비용, 가림 비율은 그대로). CLOVA 결과는 다시 부르지 않고 새 단으로 다시 배치합니다.`;
+      };
       const layoutBox = el('div', { class: 'wsection ocr-layout-box' }, [
         el('div', { class: 'ocr-layout-grid' }, [
           el('div', {}, [el('h3', { text: '단 나누기' }), pickGrid('ocrCols', OCR_COLS, SHORT_COLS, SC.cols, (k) => { SC.cols = k; })]),
-          el('div', {}, [el('h3', { text: '읽을 단' }), pickGrid('ocrSide', OCR_SIDES, SHORT_SIDES, SC.side, (k) => { SC.side = k; })])]),
-        el('p', { class: 'hint', text: '좌우 2단 학습지는 왼쪽 단 → 오른쪽 단 순서로 읽고, 기울어진 스캔은 바로잡습니다. 한쪽이 지문이면 그 단을 빼세요(제목·학번·이름 줄은 남김, AI가 지문을 학생 활동으로 쓰지 않게). 마우스를 올리면 자세한 설명이 보입니다.' })]);
+          el('div', {}, [el('h3', { text: '읽을 단' }), pickGrid('ocrSide', OCR_SIDES, SHORT_SIDES, SC.side, (k) => { SC.side = k; drawSideNote(); drawOpts(); })])]),
+        sideNote,
+        el('p', { class: 'hint', text: '좌우 2단 학습지는 왼쪽 단 → 오른쪽 단 순서로 읽고, 기울어진 스캔은 바로잡습니다(단 나누기는 CLOVA가 찾은 글자 위치로, 그림 AI는 지시로 같은 순서를 따름). 한쪽이 지문이면 그 단을 빼세요(제목·학번·이름 줄은 남김). 마우스를 올리면 자세한 설명이 보입니다.' })]);
       const opts = el('div', {});
       const warn = el('div', { class: 'warn ocr-warn', style: 'margin-top:12px' });
-      const startBtn = el('button', { type: 'button', class: 'primary', text: 'OCR 시작', disabled: noKey });
-      const doneAi = ((sc.ai && sc.ai.pages) || []).filter((x) => x && !x.error).length;
-      const doneC = (sc.clova || []).filter((x) => x && !x.fail).length;
-      const resume = doneC || doneAi ? el('div', { class: 'tag', style: 'margin:8px 0', text: `이미 읽은 결과가 있습니다(${[doneC ? `CLOVA ${doneC}쪽` : '', doneAi ? `Qwen ${doneAi}쪽` : ''].filter(Boolean).join(', ')}). 다시 보내지 않고 남은 것만 읽습니다. 한쪽 결과만으로 넘어가려면 읽는 방식을 그쪽으로 고르세요.` }) : null;
+      const startBtn = el('button', { type: 'button', class: 'primary', text: 'OCR 시작', disabled: noKey || !SC.engines.length });
+      const doneOf = (e) => (e === 'clova' ? (sc.clova || []).filter((x) => x && !x.fail).length : (slotOf(e).pages || []).filter((x) => x && !x.error).length);
+      const got = ['clova', 'gemini', 'qwen'].map((e) => [e, doneOf(e)]).filter(([, n]) => n);
+      // 중지·중간 실패로 받은 쪽이 있는 묶음(v1.1.10, 사용자 지정 2026-12-03): 받은 결과는 저장돼 있으니 이어 읽거나 받은 쪽까지만 쓰기
+      const prevEs = sc.engines && sc.engines.length ? sc.engines : (sc.clova || sc.ai || sc.gem ? engsOf(sc.mode) : []);
+      const resume = got.length ? el('div', { class: 'ocr-resume' }, [
+        el('b', { text: `중지 전까지 받은 쪽: ${got.map(([e, n]) => `${ENG_LABEL[e]} ${n} / ${sc.pages}쪽`).join(', ')}` }),
+        el('div', { class: 'hint', style: 'margin:4px 0 8px', text: '받은 결과는 저장돼 있습니다. 이어 읽으면 받은 쪽은 다시 보내지 않습니다. 아래에서 엔진을 바꿔 [OCR 시작]을 눌러도 받은 결과는 그대로 씁니다.' }),
+        prevEs.some((e) => !can[e]) ? el('div', { class: 'warn', style: 'margin:0 0 8px', text: `${prevEs.filter((e) => !can[e]).map((e) => ENG_LABEL[e]).join('·')} 키가 없어 이어 읽을 수 없습니다. [받은 쪽까지만 쓰기]를 쓰거나 설정 › 연결·모델에서 키를 넣어 주세요.` }) : '',
+        el('div', { class: 'map-row', style: 'gap:8px;flex-wrap:wrap' }, [
+          prevEs.length ? el('button', { type: 'button', class: 'primary', text: '남은 쪽 이어 읽기', disabled: prevEs.some((e) => !can[e]),
+            title: prevEs.some((e) => !can[e]) ? `${prevEs.filter((e) => !can[e]).map((e) => ENG_LABEL[e]).join('·')} 키가 없어 이어 읽을 수 없습니다. [받은 쪽까지만 쓰기]를 쓰거나 설정에서 키를 넣어 주세요` : `${prevEs.map((e) => ENG_LABEL[e]).join('·')}로 아직 받지 못한 쪽만 읽습니다`,
+            onclick: () => { runOcr(b, Math.max(1, +per.value || 1), prevEs, { mask: lockedMask != null ? lockedMask : SC.mask }); } }) : '',
+          el('button', { type: 'button', text: '받은 쪽까지만 쓰기', title: '읽지 못한 쪽은 \'읽지 않음\'으로 두고 페이지 묶기로 넘어갑니다(어느 엔진도 못 읽은 쪽은 자동으로 뺌). 나중에 [남은 쪽 읽기]로 이어 읽을 수 있습니다',
+            onclick: async () => {
+              const r = await mutate('inbox_scan_use_partial', b.id);
+              if (!r) return;
+              toast(`받은 쪽으로 넘어갑니다.${r.skipped.length ? ` 읽지 않은 ${r.skipped.length}쪽은 뺐습니다(되살리기·남은 쪽 읽기 가능).` : ''}`, 6000);
+              SC.starts = null; loadBatch();
+            } })])]) : null;
       box.append(
         // 파일 줄은 한 줄로(이름·쪽 수, 학생당 페이지 수, 예상 인원) — 한 화면에 [OCR 시작]까지 보이게
         el('div', { class: 'wsection ocr-file', style: 'margin-top:0' }, [el('div', { class: 'map-row' }, [el('b', { class: 'ocr-file-name', text: `🖨 ${sc.filename} / ${sc.pages}쪽` }),
@@ -8153,16 +8333,19 @@
         resume || '', modeBox, layoutBox, opts, warn, // DOM append는 null을 'null' 글자로 붙인다(W10) — 빈 값은 ''로
         el('div', { class: 'sheet-foot' }, [dropZone(el('button', { type: 'button', class: 'file-pdf', text: '다른 PDF 고르기', onclick: () => startScanPick(b) }), 'pdf'), el('span', { class: 'spacer' }), startBtn]),
       );
-      let unmasked = false; // Qwen만: 가리지 않고 보내기
+      let unmasked = false; // 그림 AI만: 가리지 않고 보내기
+      const visNames = () => visOf().map((e) => ENG_LABEL[e]).join('·');
       function drawOpts() {
         opts.innerHTML = '';
-        const useAi = SC.mode !== 'clova';
+        const useAi = visOf().length > 0;
+        const noClova = !SC.engines.includes('clova');
         const lines = [];
         // 노란 안내: 줄마다 같은 갈색 굵은 글씨, 넓은 창에서는 한 줄씩(자세한 조건은 마우스를 올리면 보임)
-        if (SC.mode !== 'ai') lines.push('<div>⚠ 스캔 이미지가 그대로 네이버 CLOVA OCR로 전송됩니다(손으로 쓴 이름·학번 포함).</div>');
+        if (!noClova) lines.push('<div>⚠ 스캔 이미지가 그대로 네이버 CLOVA OCR로 전송됩니다(손으로 쓴 이름·학번 포함).</div>');
         if (useAi) {
           // 실제로 보낼 가림 비율 기준(0%면 '가리지 않은 … 전체가', Codex v1 F2)
-          lines.push(`<div class="ocr-ai-line" title="학습 차단·보존 안 함 조건을 받는 제공업체에만 보내고, 없으면 보내지 않습니다. 쪽마다 한 번만 보내며 쪽당 약 1~3원이 듭니다(모델 단가 기준 추정). 모델: ${escHtml(ready.ai_model_label)}"></div>`);
+          const ml = visOf().map((e) => (e === 'gemini' ? ready.gemini_model_label : ready.ai_model_label)).join(', ');
+          lines.push(`<div class="ocr-ai-line" title="학습 차단·보존 안 함 조건을 받는 제공업체에만 보내고, 없으면 보내지 않습니다. 쪽마다 한 번만 보냅니다(모델 단가 기준 추정). 모델: ${escHtml(ml)}"></div>`);
           const pct = el('b', { text: `${Math.round(SC.mask * 100)}%` });
           const range = el('input', { type: 'range', min: 0, max: 40, step: 1, value: Math.round(SC.mask * 100), style: 'width:220px' });
           const img = el('img', { alt: '첫 쪽 미리보기' }); // 첫 쪽 위쪽만 잘라 보여 줌(가림 확인용, 화면 높이 아끼기)
@@ -8172,19 +8355,30 @@
           // 첫 쪽 위 40%가 통째로 보이게 줄여 보여 주고, [크게 보기]로 첫 쪽 전체(Codex v1 F3)
           const bigBtn = el('button', { type: 'button', class: 'small', text: '크게 보기', onclick: () => {
             if (!img.src) return;
-            openBigView(img.src, '첫 쪽 전체', `Qwen에 보낼 첫 쪽 그림(흰 부분이 가린 곳, 가림 ${Math.round(effMask() * 100)}%). 다른 쪽은 배치가 다를 수 있습니다.`);
+            openBigView(img.src, '첫 쪽 전체', `${visNames()}에 보낼 첫 쪽 그림(흰 부분이 가린 곳, 가림 ${Math.round(effMask() * 100)}%). 다른 쪽은 배치가 다를 수 있습니다.${(SC.side || 'both') !== 'both' ? ' 가림 높이 확인용 전체 폭입니다 — 실제로는 고른 단만 잘라 보냅니다.' : ''}`);
           } });
           const secL = el('div', { class: 'ocr-mask-left' }, [
-            el('div', { class: 'map-row' }, [el('b', { text: 'Qwen에 보낼 때 머리글(학번·이름) 가리기' }), range, pct, bigBtn]),
+            el('div', { class: 'map-row' }, [el('b', { text: `${visNames()}에 보낼 때 머리글(학번·이름) 가리기` }), range, pct, bigBtn]),
             el('p', { class: 'hint', text: '오른쪽 첫 쪽 미리보기에서 학번·이름 칸이 흰색으로 덮이게 맞추세요(이 PC 안에서 처리).' }),
-            lockedMask != null ? el('p', { class: 'hint', style: 'color:var(--warn-text);font-weight:700', text: `이미 Qwen에 보낸 쪽이 있어 처음 가림 비율(${Math.round(lockedMask * 100)}%)로 이어 읽습니다. 비율을 바꾸려면 OCR을 처음부터 다시 해야 합니다.` }) : '']);
+            lockedMask != null ? el('p', { class: 'hint', style: 'color:var(--warn-text);font-weight:700', text: `이미 그림 AI에 보낸 쪽이 있어 처음 가림 비율(${Math.round(lockedMask * 100)}%)로 이어 읽습니다. 비율을 바꾸려면 OCR을 처음부터 다시 해야 합니다.` }) : '']);
           if (lockedMask != null) range.disabled = true;
-          const sec = el('div', { class: 'wsection ocr-mask' }, [secL, zoomBox(img, el('div', { class: 'ocr-mask-prev', title: '첫 쪽 위 40% — 끌어서 아래도 보고, 휠로 확대' }), { caption: 'Qwen에 보낼 첫 쪽 그림(흰 부분이 가린 곳)' })]);
-          if (SC.mode === 'ai') {
+          // 그림 AI 모델: 이번 묶음에 쓸 모델(처음 값은 설정, 이미 보낸 쪽이 있으면 처음 모델 그대로 — v1.1.10)
+          SC.vmodels = SC.vmodels || {};
+          const vmRow = el('div', { class: 'map-row', style: 'flex-wrap:wrap;gap:10px;margin-top:6px' }, visOf().map((e) => {
+            const sent = (slotOf(e).pages || []).some((x) => x) && !sideChanged(); // 읽을 단을 바꾸면 지우고 다시 읽으니 모델도 새로 고를 수 있음
+            const cur = sent ? slotOf(e).model : (SC.vmodels[e] || (e === 'gemini' ? ready.gemini_model : ready.ai_model));
+            const sel = el('select', { 'aria-label': `${ENG_LABEL[e]} 모델`, disabled: sent, title: sent ? '이미 보낸 쪽이 있어 처음 모델로 이어 읽습니다' : '' },
+              ((ready.vision_models || {})[e] || []).map(([id, t]) => el('option', { value: id, text: t, selected: id === cur })));
+            sel.addEventListener('change', () => { SC.vmodels[e] = sel.value; });
+            return el('label', { class: 'inline', style: 'margin:0' }, [`${ENG_LABEL[e]} 모델`, sel]);
+          }));
+          secL.appendChild(vmRow);
+          const sec = el('div', { class: 'wsection ocr-mask' }, [secL, zoomBox(img, el('div', { class: 'ocr-mask-prev', title: '첫 쪽 위 40% — 끌어서 아래도 보고, 휠로 확대' }), { caption: (SC.side || 'both') !== 'both' ? `가림 높이 확인용 첫 쪽 전체 폭(흰 부분이 가린 곳) — 실제로는 고른 단만 잘라 ${visNames()}에 보냄` : `${visNames()}에 보낼 첫 쪽 그림(흰 부분이 가린 곳)` })]);
+          if (noClova) {
             secL.appendChild(el('label', { class: 'inline', style: 'display:block;margin-top:6px' }, [
-              el('input', { type: 'checkbox', checked: unmasked, onchange: async (e) => {
+              el('input', { type: 'checkbox', checked: unmasked, disabled: lockedMask != null, title: lockedMask != null ? '이미 보낸 쪽이 있어 처음 가림 비율로 이어 읽습니다' : '', onchange: async (e) => {
                 if (e.target.checked && !ready.consent) {
-                  const yes = await modal(stepsHtml('머리글을 가리지 않고 Qwen에 보낼까요?', [['전송되는 것', '<b>손으로 쓴 이름·학번이 담긴 그림이 OpenRouter와 Qwen 제공업체로 전송</b>됩니다(학습 차단·보존 안 함 조건).'], ['가리면', '학번·이름을 자동으로 찾지 못해, 다음 단계에서 학생을 직접 골라야 합니다.'], ['동의 저장', '이 동의는 설정에 저장됩니다(설정 › 연결·모델에서 끌 수 있음).']]), true, true, '동의하고 가리지 않기');
+                  const yes = await modal(stepsHtml(`머리글을 가리지 않고 ${visNames()}에 보낼까요?`, [['전송되는 것', `<b>손으로 쓴 이름·학번이 담긴 그림이 OpenRouter와 ${escHtml(visNames())} 제공업체로 전송</b>됩니다(학습 차단·보존 안 함 조건).`], ['가리면', '학번·이름을 자동으로 찾지 못해, 다음 단계에서 학생을 직접 골라야 합니다.'], ['동의 저장', '이 동의는 설정에 저장됩니다(설정 › 연결·모델에서 끌 수 있음).']]), true, true, '동의하고 가리지 않기');
                   if (!yes) { e.target.checked = false; return; }
                   if (!(await mutate('save_config', { ocr_ai_consent: true }))) { e.target.checked = false; return; }
                   ready.consent = true;
@@ -8192,7 +8386,7 @@
                 unmasked = e.target.checked; drawOpts();
               } }), ' 가리지 않고 보내기 (학번·이름을 자동으로 찾음, 전송 동의 필요)', el('span', { class: 'muted', text: unmasked ? '' : ' — 가리면 학생 매칭에서 원본을 보고 직접 고릅니다' })]));
           }
-          if (unmasked && SC.mode === 'ai') { range.disabled = true; pct.textContent = '가리지 않음'; }
+          if (unmasked && noClova && lockedMask == null) { range.disabled = true; pct.textContent = '가리지 않음'; }
           opts.appendChild(sec);
           preview();
         }
@@ -8200,23 +8394,25 @@
         warn.innerHTML = lines.join('');
         aiLine();
       }
-      // 실제로 보낼 가림 비율: 가리지 않기 > 이어 읽기 고정 값 > 슬라이더
-      function effMask() { return SC.mode === 'ai' && unmasked ? 0 : lockedMask != null ? lockedMask : SC.mask; }
+      // 실제로 보낼 가림 비율: 이어 읽기 고정 값(엔진 공통) > 가리지 않기 > 슬라이더 — 서버와 같은 순서(Codex 검토 3)
+      function effMask() { return lockedMask != null ? lockedMask : !SC.engines.includes('clova') && unmasked ? 0 : SC.mask; }
       function aiLine() {
         const d = warn.querySelector('.ocr-ai-line');
-        if (d) d.textContent = `⚠ ${effMask() <= 0 ? '가리지 않은 스캔 이미지 전체가' : `머리글 위 ${Math.round(effMask() * 100)}%를 가린 스캔 이미지가`} OpenRouter를 거쳐 Qwen AI로 전송됩니다(학습 차단·보존 안 함 업체만, 쪽당 약 1~3원).`;
+        if (d) d.textContent = `⚠ ${effMask() <= 0 ? '가리지 않은 스캔 이미지 전체가' : `머리글 위 ${Math.round(effMask() * 100)}%를 가린 스캔 이미지가`} OpenRouter를 거쳐 ${visNames()}(으)로 전송됩니다(학습 차단·보존 안 함 업체만, 쪽당 약 1~3원).`;
       }
+      drawEngines();
       drawOpts();
+      drawSideNote();
       startBtn.addEventListener('click', async () => {
-        if (noKey) return;
+        if (noKey || !SC.engines.length) return;
         const mask = effMask();
-        if (SC.mode !== 'clova' && mask <= 0 && !ready.consent) { // 가림 0%: 하이브리드도 동의가 있어야 보냄
-          const yes = await modal(stepsHtml('머리글 가림이 0%입니다', [['전송되는 것', '<b>손으로 쓴 이름·학번이 담긴 그림이 OpenRouter와 Qwen 제공업체로 전송</b>됩니다(학습 차단·보존 안 함 조건).'], ['가리려면', '[취소]를 누르고 가림 비율을 올려 주세요.'], ['동의 저장', '가리지 않고 보내면 이 동의는 설정에 저장됩니다.']]), true, true, '동의하고 가리지 않기');
+        if (visOf().length && mask <= 0 && !ready.consent) { // 가림 0%: 하이브리드도 동의가 있어야 보냄
+          const yes = await modal(stepsHtml('머리글 가림이 0%입니다', [['전송되는 것', `<b>손으로 쓴 이름·학번이 담긴 그림이 OpenRouter와 ${escHtml(visNames())} 제공업체로 전송</b>됩니다(학습 차단·보존 안 함 조건).`], ['가리려면', '[취소]를 누르고 가림 비율을 올려 주세요.'], ['동의 저장', '가리지 않고 보내면 이 동의는 설정에 저장됩니다.']]), true, true, '동의하고 가리지 않기');
           if (!yes) return;
           if (!(await mutate('save_config', { ocr_ai_consent: true }))) return;
           ready.consent = true;
         }
-        runOcr(b, Math.max(1, +per.value || 1), SC.mode, { mask, cols: SC.cols || 'auto', side: SC.side || 'both' });
+        runOcr(b, Math.max(1, +per.value || 1), SC.engines.slice(), { mask, cols: SC.cols || 'auto', side: SC.side || 'both', models: { ...(SC.vmodels || {}) } });
       });
     })();
   }
@@ -8269,43 +8465,46 @@
     curSide = curSide || 'both';
     const html = `<div class="ocr-sugg-note"><div class="ocr-sugg-title">단 나누기</div>${OCR_COLS.map(([k, t, d]) => `<label class="ocr-col-opt"><input type="radio" name="ocrColsPick" value="${k}" ${k === cur ? 'checked' : ''}> <b>${t}</b><div class="hint">${d}</div></label>`).join('')}`
       + `<div class="ocr-sugg-title" style="margin-top:12px">읽을 단</div>${OCR_SIDES.map(([k, t, d]) => `<label class="ocr-col-opt"><input type="radio" name="ocrSidePick" value="${k}" ${k === curSide ? 'checked' : ''}> <b>${t}</b><div class="hint">${d}</div></label>`).join('')}`
-      + (aiCount ? `<p class="warn">읽을 단을 바꾸면 Qwen이 읽은 ${aiCount}쪽(그림 범위가 달라짐)과 그 쪽의 차이 고르기·제안·조합 글이 지워집니다. 바꾼 뒤 [남은 쪽 읽기]로 Qwen만 다시 읽어 주세요(쪽당 약 1~3원).</p>` : '')
-      + `<p class="hint">${hasWords ? 'CLOVA를 다시 부르지 않고 이미 받은 결과로 바로 다시 배치합니다. 줄이 바뀐 쪽은 차이마다 고른 것이 지워집니다(통째로 고른 것·직접 고친 글은 남음).' : '이 묶음은 예전 방식으로 읽어 낱말 위치가 없습니다. 바꾸려면 [OCR 다시 하기]로 다시 읽어야 합니다.'}</p></div>`;
+      + (aiCount ? `<p class="warn">읽을 단을 바꾸면 그림 AI(Qwen·Gemini)가 읽은 ${aiCount}쪽(그림 범위가 달라짐)과 그 쪽에서 고른 것·조합 글이 지워집니다. 바꾼 뒤 [남은 쪽 읽기]로 그림 AI만 다시 읽어 주세요(쪽당 약 1~3원).</p>` : '')
+      + `<p class="hint">${hasWords ? 'CLOVA를 다시 부르지 않고 이미 받은 결과로 바로 다시 배치합니다(고른 것·직접 고친 글은 남음).' : '이 묶음은 예전 방식으로 읽어 낱말 위치가 없습니다. 바꾸려면 [OCR 다시 하기]로 다시 읽어야 합니다.'}</p></div>`;
     if (!(await modal(html, true, true, '바꾸기'))) return;
     const v = (document.querySelector('input[name="ocrColsPick"]:checked') || {}).value || cur;
     const sd = (document.querySelector('input[name="ocrSidePick"]:checked') || {}).value || curSide;
     if (v === cur && sd === curSide) return;
     const res = await mutate('inbox_scan_set_cols', b.id, v, sd);
     if (res) {
-      toast(`단 나누기 '${colsLabel(v)}', 읽을 단 '${sideLabel(sd)}'(으)로 바꿨습니다.${res.changed.length ? ` 줄이 바뀐 쪽 ${res.changed.length}개.` : ''}${res.ai_reset ? ` Qwen 결과 ${res.ai_reset}쪽을 지웠습니다 — [남은 쪽 읽기]로 다시 읽어 주세요.` : ''}`, 7000);
+      toast(`단 나누기 '${colsLabel(v)}', 읽을 단 '${sideLabel(sd)}'(으)로 바꿨습니다.${res.changed.length ? ` 줄이 바뀐 쪽 ${res.changed.length}개.` : ''}${res.ai_reset ? ` 그림 AI 결과 ${res.ai_reset}쪽을 지웠습니다 — [남은 쪽 읽기]로 다시 읽어 주세요.` : ''}`, 7000);
       renderBatch();
     }
   }
-  // 하이브리드·Qwen OCR 상태 줄: 방식, Qwen 비용, 실패한 쪽 다시 읽기, OCR 다시 하기
-  // Qwen이 못 읽은(또는 결과가 없는) 쪽: 실패 안내 + [이 쪽 다시 시도](그 쪽만 다시 보냄, 사용자 지정 2026-11-25)
-  function qwenNeedsRetry(r) { return !!r && (r.mode === 'hybrid' || r.mode === 'ai') && (!!r.ai_error || r.ai == null); }
-  function qwenFailBox(bid, r, onDone) {
-    const why = r.ai_error && !/^(null|none|undefined)$/i.test(String(r.ai_error).trim()) ? String(r.ai_error) : '';
-    const btn = el('button', { type: 'button', class: 'small', text: '이 쪽 다시 시도', title: '이 쪽만 Qwen에 다시 보냅니다(다른 쪽은 보내지 않음, 한 쪽만큼 비용)',
+  // 그림 AI(Qwen·Gemini)가 못 읽은 쪽: 이유와 [이 쪽 다시 시도](그 엔진에만, 한 쪽만큼 비용)
+  function visionFailBox(bid, r, eng, onDone) {
+    const L = (e) => (r.labels || {})[e] || e;
+    const err = (r.errors || {})[eng];
+    const why = err && !/^(null|none|undefined)$/i.test(String(err).trim()) ? String(err) : '';
+    const other = (r.engines || []).find((e) => e !== eng && r.texts[e] != null);
+    const btn = el('button', { type: 'button', class: 'small', text: '이 쪽 다시 시도', title: `이 쪽만 ${L(eng)}에 다시 보냅니다(다른 쪽은 보내지 않음, 한 쪽만큼 비용)`,
       onclick: async () => {
-        const out = await aiRunJobs({ title: `Qwen으로 ${r.page + 1}쪽 다시 읽기`, jobs: [{ label: `${r.page + 1}쪽`, run: () => api.inbox_scan_retry_ai(bid, r.page) }] });
+        const out = await aiRunJobs({ title: `${L(eng)}으로 ${r.page + 1}쪽 다시 읽기`, jobs: [{ label: `${r.page + 1}쪽`, run: () => api.inbox_scan_retry_ai(bid, r.page, eng) }] });
         const res = out && out.results[0];
         if (!res) return;
         markSaved();
-        toast(`${r.page + 1}쪽을 Qwen으로 다시 읽었습니다.${res.retry_cost ? ` 비용 $${(+res.retry_cost).toFixed(4)}` : ''}`);
+        // 자동으로 뺐던 쪽이 살아났으면 화면의 뺀 쪽 목록에서도 빼기(직접 뺀 쪽·경계는 그대로, Codex 검토 4)
+        if (res.unskipped && res.unskipped.length && SC.skipped) SC.skipped = SC.skipped.filter((x) => !res.unskipped.includes(x));
+        toast(`${r.page + 1}쪽을 ${L(eng)}으로 다시 읽었습니다.${res.retry_cost ? ` 비용 $${(+res.retry_cost).toFixed(4)}` : ''}`);
         if (onDone) onDone(res);
       } });
     return el('div', { class: 'ocr-qwen-fail' }, [
-      el('b', { text: r.ai_error ? 'Qwen OCR이 이 쪽을 읽지 못했습니다.' : 'Qwen OCR 결과가 이 쪽에 없습니다.' }),
+      el('b', { text: `${L(eng)} OCR이 이 쪽을 읽지 못했습니다.` }),
       why ? el('div', { class: 'ocr-qwen-why', text: `이유: ${why}` }) : '',
-      el('div', { text: r.mode === 'ai' ? '지금 이 쪽은 글이 비어 있습니다.' : '지금은 CLOVA 글을 씁니다.' }),
+      el('div', { text: other ? `지금은 ${L(other)} 글을 씁니다.` : '지금 이 쪽은 글이 비어 있습니다.' }),
       el('div', { style: 'margin-top:6px' }, [btn])]);
   }
   // ----- 두 결과 조합하기(통째로 검토 쪽): 모델 목록·확인 창 — 한 쪽·한꺼번에 함께 씀 -----
   function mergeModels() {
     const out = [];
     const fix = (cfg.ocr_fix_model || '').trim();
-    if (fix) out.push({ value: 'fix', id: fix, text: `OCR 보정 모델 / ${modelLabel(fix)}` });
+    if (fix) out.push({ value: 'fix', id: fix, text: `OCR 조합 모델 / ${modelLabel(fix)}` });
     (cfg.models || []).forEach((m, i) => { if (m) out.push({ value: String(i), id: m, text: `${i + 1}번 / ${modelLabel(m)}` }); });
     return out;
   }
@@ -8319,7 +8518,7 @@
       + `<li><div class="pt">확정은 직접 하세요</div><div class="ex">AI는 그림을 못 보고 두 글로만 짐작합니다.<br>두 글에 없는 낱말은 ⚠로 표시합니다.<br>${many ? '받은 조합 글은 저장만 합니다. 쪽마다 검토 창에서 보고 [AI 조합글을 최종으로 보내기]를 눌러야 그 쪽 글이 됩니다.' : '[AI 조합글을 최종으로 보내기]를 눌러야 이 쪽 글이 됩니다.'}</div></li></ol>`
       + '<div class="ocr-sugg-model merge-model-row"><label>모델 <span id="mergeModelSlot"></span></label><div class="muted" id="mergeCost">예상 비용 확인 중…</div></div></div>';
     const wait = modal(html, true, true, '조합하기');
-    // 박스 아래쪽에서 모델 고르기(처음 값은 설정의 OCR 보정 모델), 바꾸면 예상 비용도 다시
+    // 박스 아래쪽에서 모델 고르기(처음 값은 설정의 OCR 조합 모델), 바꾸면 예상 비용도 다시
     const sel = el('select', { class: 'merge-model', title: '조합에 쓸 AI 모델' },
       ms.map((m) => el('option', { value: m.value, title: m.id, text: m.text, selected: m.value === (ms[0].value === 'fix' ? 'fix' : String(cfg.default_model || 0)) })));
     const slot = $('mergeModelSlot'), costEl = $('mergeCost');
@@ -8342,83 +8541,90 @@
   // 통째로 검토 쪽(조합 글 없는 쪽, 뺀 쪽 제외)을 한꺼번에 조합: 저장만 하고 확정은 쪽마다 사람이(사용자 지정 2026-11-24, A)
   async function mergeAll(b, pages, rev) {
     const sum = pages.reduce((s, p) => { const c = rev[p].chars || [0, 0]; return { nIn: s.nIn + c[0] + c[1] + 700, nOut: s.nOut + Math.max(c[0], c[1]) }; }, { nIn: 0, nOut: 0 });
-    const model = await mergeConfirm({ what: `통째로 검토가 필요한 ${pages.length}쪽(${pages.map((p) => p + 1).join('·')}쪽)의 CLOVA 글과 Qwen 글을 쪽마다 글 AI에 보냅니다.`, ...sum, many: pages.length });
+    const model = await mergeConfirm({ what: `확인이 필요한 ${pages.length}쪽(${pages.map((p) => p + 1).join('·')}쪽)의 두 OCR 글을 쪽마다 글 AI에 보냅니다.`, ...sum, many: pages.length });
     if (model === null) return;
     let cost = 0;
     const out = await aiRunJobs({ title: `두 결과 한꺼번에 조합하기 (${pages.length}쪽)`,
       jobs: pages.map((p) => ({ label: `${p + 1}쪽`, run: () => api.inbox_scan_merge(b.id, p, model), onDone: (r) => { cost += +r.merge_cost || 0; } })),
-      summary: (o) => `조합 글을 받은 쪽 ${o.done}개${o.fail ? ` / 실패 ${o.fail}개` : ''}${o.skipped ? ` / 하지 않음 ${o.skipped}개` : ''}, 비용 $${cost.toFixed(4)}\n쪽마다 [검토 및 수정]에서 보고 [AI 조합글을 최종으로 보내기]를 눌러 주세요.` });
+      summary: (o) => `조합 글을 받은 쪽 ${o.done}개${o.fail ? ` / 실패 ${o.fail}개` : ''}${o.skipped ? ` / 하지 않음 ${o.skipped}개` : ''}, 비용 $${cost.toFixed(4)}\n쪽마다 [두 결과 보기]에서 보고 [AI 조합글을 최종으로 보내기]를 눌러 주세요.` });
     if (out && out.done) markSaved();
     renderBatch();
   }
   function scanStatusBar(b, sc, r) {
-    const mode = sc.mode || 'clova';
-    const label = { clova: 'CLOVA', ai: 'Qwen만(시험)', hybrid: '하이브리드' }[mode];
-    const aiPages = (sc.ai && sc.ai.pages) || [];
-    const failed = mode === 'clova' ? 0 : aiPages.filter((x) => x && x.error).length;
-    const cFailed = mode === 'ai' ? 0 : (sc.clova || []).filter((x) => x && x.fail).length;
+    const es = r.engines || engsOf(sc.mode);
+    const L = (e) => ENG_LABEL[e] || e;
+    const vis = es.filter((e) => e !== 'clova');
+    const slotOf = (e) => (e === 'gemini' ? sc.gem : sc.ai) || {};
+    const label = es.length === 2 ? `${L(es[0])} + ${L(es[1])} 비교` : L(es[0]);
     const rev = r.review || [];
-    const left = rev.reduce((s, x) => s + (x.left || 0), 0);
     // '읽은 방식' 표시: 옆 버튼과 같은 크기(버튼 모양을 빌려 씀, 누를 수 없음), 노란 바탕·진한 글씨
-    const bar = el('div', { class: 'map-row', style: 'flex-wrap:wrap;gap:8px' }, [el('button', { type: 'button', class: 'small ocr-read-chip', tabindex: '-1', 'aria-disabled': 'true', text: `읽은 방식: ${label}` })]);
-    // Qwen OCR 비용은 따로 보이지 않음(위 '이번 사용량'에 나옴, 사용자 지정 2026-11-25)
-    if (mode === 'hybrid') {
-      bar.appendChild(left ? el('span', { class: 'tag warn-tag', text: `미검토 차이 ${left}곳 — 고르지 않은 곳은 CLOVA 글을 씁니다` }) : el('span', { class: 'tag', text: '✓ 차이 검토 끝' }));
-      const firstLeft = rev.findIndex((x) => x.left);
-      if (firstLeft >= 0) bar.appendChild(el('button', { type: 'button', class: 'small', text: '차이 검토 시작', onclick: () => showDiffReview(b.id, firstLeft) }));
+    const bar = el('div', { class: 'map-row', style: 'flex-wrap:wrap;gap:8px' }, [el('button', { type: 'button', class: 'small ocr-read-chip', tabindex: '-1', 'aria-disabled': 'true', text: `읽은 엔진: ${label}` })]);
+    if (es.length === 2) {
       const skip = new Set(SC.skipped || []);
-      const bigPages = rev.map((x, p) => (x.big && x.left && !x.merged && !skip.has(p) ? p : -1)).filter((p) => p >= 0);
-      if (bigPages.length) bar.appendChild(el('button', { type: 'button', class: 'small wiz-btn', text: `통째로 검토 쪽 한꺼번에 조합하기 (${bigPages.length}쪽)`,
-        title: '통째로 검토가 필요한 쪽(조합 글이 아직 없는 쪽)의 두 OCR 글을 쪽마다 글 AI에 보내 조합 글을 받아 둡니다. 확정은 쪽마다 직접 합니다',
-        onclick: () => mergeAll(b, bigPages, rev) }));
+      const need = rev.map((x, p) => (x.need && !skip.has(p) ? p : -1)).filter((p) => p >= 0);
+      bar.appendChild(need.length ? el('span', { class: 'tag warn-tag', text: `확인 필요 ${need.length}쪽 — 고르지 않으면 ${L(es[0])} 글을 씁니다` }) : el('span', { class: 'tag', text: '✓ 확인 필요한 쪽 없음' }));
+      if (need.length) bar.appendChild(el('button', { type: 'button', class: 'small', text: '확인 필요한 쪽 보기', onclick: () => showDiffReview(b.id, need[0]) }));
+      const mergeable = need.filter((p) => !rev[p].merged && !rev[p].errors.length);
+      if (mergeable.length) bar.appendChild(el('button', { type: 'button', class: 'small wiz-btn', text: `확인 필요한 쪽 한꺼번에 조합하기 (${mergeable.length}쪽)`,
+        title: '확인이 필요한 쪽(조합 글이 아직 없는 쪽)의 두 OCR 글을 쪽마다 글 AI에 보내 조합 글을 받아 둡니다. 확정은 쪽마다 직접 합니다',
+        onclick: () => mergeAll(b, mergeable, rev) }));
     }
-    if (failed) {
-      const msg = (aiPages.find((x) => x && x.error) || {}).error || '';
-      bar.appendChild(el('span', { class: 'tag warn-tag', title: msg, text: `Qwen이 읽지 못한 쪽 ${failed}개` }));
-    }
-    if (cFailed) {
-      const msg = ((sc.clova || []).find((x) => x && x.fail) || {}).fail || '';
-      bar.appendChild(el('span', { class: 'tag warn-tag', title: msg, text: `CLOVA가 읽지 못한 쪽 ${cFailed}개` }));
-    }
-    if (mode !== 'ai' && sc.clova) {
+    let failedAny = false, missingAny = false;
+    es.forEach((e) => {
+      const ps = e === 'clova' ? (sc.clova || []) : (slotOf(e).pages || []);
+      const failed = ps.filter((x) => x && (e === 'clova' ? x.fail : x.error));
+      if (failed.length) {
+        failedAny = true;
+        const msg = (e === 'clova' ? failed[0].fail : failed[0].error) || '';
+        bar.appendChild(el('span', { class: 'tag warn-tag', title: msg, text: `${L(e)}이(가) 읽지 못한 쪽 ${failed.length}개` }));
+      }
+      // 중간에 멈췄거나 읽을 단을 바꿔 지운 쪽: 아직 받지 못한 쪽
+      const missing = ps.length ? ps.filter((x) => !x).length : 0;
+      if (missing) { missingAny = true; bar.appendChild(el('span', { class: 'tag warn-tag', text: `${L(e)}이(가) 아직 읽지 않은 쪽 ${missing}개` })); }
+    });
+    if (es.includes('clova') && sc.clova) {
       const lays = r.layouts || [];
       const two = lays.filter((x) => x && x.cols === 2).length, tilt = lays.filter((x) => x && x.warn).length;
       bar.appendChild(el('span', { class: 'tag', text: `단 나누기: ${colsLabel(r.cols)}${two ? ` (2단 ${two}쪽)` : ''}` }));
       if (r.side && r.side !== 'both') bar.appendChild(el('span', { class: 'tag warn-tag', text: `읽을 단: ${sideLabel(r.side)} (빼는 단은 원본 보기에서 회색)` }));
       if (tilt) bar.appendChild(el('span', { class: 'tag warn-tag', text: `많이 기울어진 쪽 ${tilt}개 — 다시 스캔 권장` }));
-      bar.appendChild(el('button', { type: 'button', class: 'small', text: '단 나누기 바꾸기', onclick: () => pickCols(b, r.cols || 'auto', r.has_words, r.side, aiPages.filter((x) => x).length) }));
+      const visSent = vis.reduce((n, e) => n + (slotOf(e).pages || []).filter((x) => x).length, 0);
+      bar.appendChild(el('button', { type: 'button', class: 'small', text: '단 나누기 바꾸기', onclick: () => pickCols(b, r.cols || 'auto', r.has_words, r.side, visSent) }));
     }
-    // 읽을 단을 바꿔 Qwen 결과를 지웠거나 중간에 멈춘 쪽: Qwen이 아직 읽지 않은 쪽
-    const missing = mode !== 'clova' && aiPages.length ? aiPages.filter((x) => !x).length : 0;
-    if (missing) bar.appendChild(el('span', { class: 'tag warn-tag', text: `Qwen이 아직 읽지 않은 쪽 ${missing}개` }));
-    if (failed || cFailed || missing) bar.appendChild(el('button', { type: 'button', class: 'small', text: failed || cFailed ? '실패한 쪽만 다시 읽기' : '남은 쪽 읽기', title: '읽은 쪽은 다시 보내지 않습니다',
-      onclick: () => runOcr(b, sc.per || 1, mode, { mask: (sc.ai && sc.ai.mask) || 0 }) }));
-    if (mode === 'clova' && sc.clova) bar.appendChild(el('button', { type: 'button', class: 'small', text: 'Qwen으로도 읽어 비교하기', title: 'CLOVA는 다시 부르지 않고 Qwen만 읽습니다',
-      onclick: async () => {
-        const ready = await call('clova_ready');
-        if (!ready) return;
-        if (!ready.openrouter) { alertBox('OpenRouter API 키가 없습니다. 설정 › 연결·모델에서 넣어 주세요.'); return; }
-        const sent = ((sc.ai && sc.ai.pages) || []).some((x) => x);
-        const m = sent ? +((sc.ai && sc.ai.mask) || 0) : ready.mask; // 서버가 실제로 쓸 비율
-        const what = m <= 0 ? '<b>가리지 않은 스캔 이미지 전체(손으로 쓴 이름·학번 포함)</b>를' : `머리글 위 ${Math.round(m * 100)}%를 흰색으로 가린 스캔 이미지를`;
-        if (!(await modal(stepsHtml('Qwen으로도 읽어 CLOVA와 비교합니다', [['보내는 것', `${what} OpenRouter를 거쳐 Qwen AI(${escHtml(ready.ai_model_label)})로 보냅니다. ${sent ? '이미 보낸 쪽이 있어 처음 가림 비율을 그대로 씁니다.' : '가림 비율은 설정 › 연결·모델에서 바꿀 수 있습니다.'}`], ['비용과 조건', '쪽당 약 1~3원이 듭니다. 학습 차단·보존 안 함 조건을 받는 업체에만 보냅니다.'], ['CLOVA는 다시 부르지 않음', '이미 받은 CLOVA 결과와 비교해 하이브리드가 됩니다. 서로 다르게 읽은 곳만 원본을 보며 고르면 됩니다.']]), true, true, 'Qwen으로 읽기'))) return;
-        if (m <= 0 && !ready.consent) {
-          if (!(await modal(stepsHtml('머리글 가림이 0%입니다', [['전송되는 것', '<b>손으로 쓴 이름·학번이 담긴 그림이 OpenRouter와 Qwen 제공업체로 전송</b>됩니다(학습 차단·보존 안 함 조건).'], ['가리려면', '[취소]를 누르고 설정 › 연결·모델에서 가림 비율을 올려 주세요.'], ['동의 저장', '가리지 않고 보내면 이 동의는 설정에 저장됩니다.']]), true, true, '동의하고 가리지 않기'))) return;
-          if (!(await mutate('save_config', { ocr_ai_consent: true }))) return;
-        }
-        runOcr(b, sc.per || 1, 'hybrid', { mask: m });
-      } }));
-    if (mode === 'ai' && aiPages.some((x) => x && !x.error)) bar.appendChild(el('button', { type: 'button', class: 'small', text: 'CLOVA로도 읽어 비교하기', title: 'Qwen은 다시 보내지 않고 CLOVA만 읽습니다',
-      onclick: async () => {
-        const ready = await call('clova_ready');
-        if (!ready) return;
-        if (!ready.clova) { alertBox('CLOVA 키가 없습니다. 설정 › 연결·모델에서 Secret Key와 Invoke URL을 넣어 주세요.'); return; }
-        if (!(await modal(stepsHtml('CLOVA로도 읽어 Qwen과 비교합니다', [['보내는 것', '스캔 이미지를 가리지 않고 그대로 네이버 CLOVA OCR로 보냅니다(손으로 쓴 이름·학번 포함).'], ['비용', 'CLOVA 무료 사용량을 넘으면 과금될 수 있습니다.'], ['Qwen은 다시 보내지 않음', '이미 받은 Qwen 결과와 비교해 하이브리드가 됩니다. 서로 다르게 읽은 곳만 원본을 보며 고르면 됩니다.']]), true, true, 'CLOVA로 읽기'))) return;
-        runOcr(b, sc.per || 1, 'hybrid', { mask: (sc.ai && sc.ai.mask) || 0 });
-      } }));
+    const mask0 = () => { const s0 = vis.map(slotOf).find((x) => (x.pages || []).some((p) => p)); return s0 ? +(s0.mask || 0) : sc.vmask != null ? +sc.vmask : null; };
+    const noKeyEs = es.filter((e) => !engKeyOk(e));
+    if (failedAny || missingAny) bar.appendChild(el('button', { type: 'button', class: 'small', text: failedAny ? '실패한 쪽만 다시 읽기' : '남은 쪽 읽기', disabled: noKeyEs.length > 0,
+      title: noKeyEs.length ? `${noKeyEs.map(L).join('·')} 키가 없어 다시 읽을 수 없습니다. 설정 › 연결·모델에서 키를 넣어 주세요` : '읽은 쪽은 다시 보내지 않습니다',
+      onclick: () => runOcr(b, sc.per || 1, es, { mask: mask0() || 0 }) }));
+    // 엔진 하나로 읽었으면 다른 엔진으로도 읽어 나란히 비교(이미 읽은 엔진은 다시 부르지 않음)
+    if (es.length === 1 && sc.ocr) {
+      ['clova', 'gemini', 'qwen'].filter((e) => e !== es[0] && engKeyOk(e)).forEach((e) => bar.appendChild(el('button', { type: 'button', class: 'small', text: `${L(e)}로도 읽어 비교하기`, title: `${L(es[0])}는 다시 부르지 않고 ${L(e)}만 읽습니다`,
+        onclick: async () => {
+          const ready = await call('clova_ready');
+          if (!ready) return;
+          if (e === 'clova' && !ready.clova) { alertBox('CLOVA 키가 없습니다. 설정 › 연결·모델에서 Secret Key와 Invoke URL을 넣어 주세요.'); return; }
+          if (e !== 'clova' && !ready.openrouter) { alertBox('OpenRouter API 키가 없습니다. 설정 › 연결·모델에서 넣어 주세요.'); return; }
+          let m = 0;
+          if (e === 'clova') {
+            if (!(await modal(stepsHtml(`CLOVA로도 읽어 ${L(es[0])}와 비교합니다`, [['보내는 것', '스캔 이미지를 가리지 않고 그대로 네이버 CLOVA OCR로 보냅니다(손으로 쓴 이름·학번 포함).'], ['비용', 'CLOVA 무료 사용량을 넘으면 과금될 수 있습니다.'], [`${L(es[0])}는 다시 보내지 않음`, '이미 받은 결과와 쪽마다 나란히 비교합니다.']]), true, true, 'CLOVA로 읽기'))) return;
+            m = mask0() || 0;
+          } else {
+            const prev = mask0();
+            m = prev != null ? prev : ready.mask; // 서버가 실제로 쓸 비율
+            const what = m <= 0 ? '<b>가리지 않은 스캔 이미지 전체(손으로 쓴 이름·학번 포함)</b>를' : `머리글 위 ${Math.round(m * 100)}%를 흰색으로 가린 스캔 이미지를`;
+            const ml = e === 'gemini' ? ready.gemini_model_label : ready.ai_model_label;
+            if (!(await modal(stepsHtml(`${L(e)}로도 읽어 ${L(es[0])}와 비교합니다`, [['보내는 것', `${what} OpenRouter를 거쳐 ${L(e)}(${escHtml(ml)})로 보냅니다. ${prev != null ? '이미 보낸 쪽이 있어 처음 가림 비율을 그대로 씁니다.' : '가림 비율은 설정 › 연결·모델에서 바꿀 수 있습니다.'}`], ['비용과 조건', '쪽당 약 1~3원이 듭니다. 학습 차단·보존 안 함 조건을 받는 업체에만 보냅니다.'], [`${L(es[0])}는 다시 부르지 않음`, `이미 받은 결과와 쪽마다 나란히 비교합니다. 고르지 않은 쪽은 ${L(es[0])} 글을 씁니다.`]]), true, true, `${L(e)}로 읽기`))) return;
+            if (m <= 0 && !ready.consent) {
+              if (!(await modal(stepsHtml('머리글 가림이 0%입니다', [['전송되는 것', `<b>손으로 쓴 이름·학번이 담긴 그림이 OpenRouter와 ${L(e)} 제공업체로 전송</b>됩니다(학습 차단·보존 안 함 조건).`], ['가리려면', '[취소]를 누르고 설정 › 연결·모델에서 가림 비율을 올려 주세요.'], ['동의 저장', '가리지 않고 보내면 이 동의는 설정에 저장됩니다.']]), true, true, '동의하고 가리지 않기'))) return;
+              if (!(await mutate('save_config', { ocr_ai_consent: true }))) return;
+            }
+          }
+          runOcr(b, sc.per || 1, [es[0], e], { mask: m });
+        } })));
+    }
     bar.appendChild(el('span', { class: 'spacer' }));
     bar.appendChild(el('button', { type: 'button', class: 'small', text: 'OCR 다시 하기', onclick: async () => {
-      if (!(await modal(stepsHtml('OCR 결과를 지우고 처음부터 다시 읽습니다', [['지워지는 것', '저장한 OCR 결과와 차이 검토에서 고른 것·직접 고친 글이 모두 지워지고, 읽는 방식 고르기로 돌아갑니다.'], ['비용', '<b>CLOVA를 다시 부르면 무료 사용량을 넘어 과금될 수 있고</b>, Qwen도 쪽마다 다시 비용이 듭니다.'], ['보통은 필요 없음', '몇 쪽만 틀렸으면 그 쪽의 [원본 보기] › [✏️ 이 쪽 글 고치기]로, 못 읽은 쪽은 [실패한 쪽만 다시 읽기]로 해결하세요.']], '계속할까요?'), true, true, '지우고 다시 하기'))) return;
+      if (!(await modal(stepsHtml('OCR 결과를 지우고 처음부터 다시 읽습니다', [['지워지는 것', '저장한 OCR 결과와 쪽마다 고른 것·직접 고친 글이 모두 지워지고, 엔진 고르기로 돌아갑니다.'], ['비용', '<b>CLOVA를 다시 부르면 무료 사용량을 넘어 과금될 수 있고</b>, 그림 AI(Qwen·Gemini)도 쪽마다 다시 비용이 듭니다.'], ['보통은 필요 없음', '몇 쪽만 틀렸으면 그 쪽의 [원본 보기] › [✏️ 이 쪽 글 고치기]로, 못 읽은 쪽은 [실패한 쪽만 다시 읽기]로 해결하세요.']], '계속할까요?'), true, true, '지우고 다시 하기'))) return;
       if (await mutate('inbox_scan_reset', b.id, 'all')) { SC.starts = null; loadBatch(); }
     } }));
     // 정돈(사용자 지정 2026-11-25): 알림은 왼쪽에 같은 크기 상자로, 누르는 버튼은 오른쪽에 모음
@@ -8431,7 +8637,7 @@
     bar.replaceChildren(el('div', { class: 'ocr-stat-notes' }, notes), el('div', { class: 'ocr-stat-btns' }, btns));
     return bar;
   }
-  // 하이브리드 차이 검토 창: 원본 줄 확대 + CLOVA/Qwen/직접 고르기. API는 부르지 않는다(저장된 결과만).
+  // 두 결과 비교 창(v1.1.10): 원본과 두 엔진의 쪽 전체 글을 나란히, 통째로 고르기. OCR API는 부르지 않는다(저장된 결과만).
   function showDiffReview(bid, page) {
     const total = ((IB.view && IB.view.batch.meta.scan) || {}).pages || 1;
     let cur = +page;
@@ -8476,8 +8682,8 @@
         const keep = shown === r.page ? bodyEl.scrollTop : 0;
         shown = r.page;
         head.innerHTML = '';
-        head.append(el('h2', { text: `${r.page + 1}쪽 차이 검토` }),
-          r.cmp ? el('span', { class: 'muted', text: r.unreviewed ? `남은 차이 ${r.unreviewed}곳 / 고르지 않은 곳은 CLOVA 글` : '✓ 이 쪽 검토 끝' }) : '', // append에 null 금지(W10)
+        head.append(el('h2', { text: `${r.page + 1}쪽 ${(r.engines || []).length === 2 ? '두 결과 비교' : '글 확인'}` }),
+          (r.engines || []).length === 2 ? el('span', { class: 'muted', text: r.need ? '확인 필요 — 원본을 보고 고르세요' : r.auto ? '기본 엔진 글을 씁니다' : '✓ 고름' }) : '', // append에 null 금지(W10)
           el('span', { class: 'spacer' }),
           el('button', { type: 'button', class: 'small', 'data-nav': '1', text: '◀ 이전 쪽', disabled: r.page <= 0, onclick: () => nav(r.page - 1) }),
           el('button', { type: 'button', class: 'small', 'data-nav': '1', text: '다음 쪽 ▶', disabled: r.page >= total - 1, onclick: () => nav(r.page + 1) }),
@@ -8500,141 +8706,69 @@
           fold('final', 'ocr-final-box', '이 쪽 최종 글', finalSlot),
           fold('orig', 'ocr-orig-box', '원본(이 PC 안에서만)', el('div', {}, [el('div', { class: 'muted ocr-fold-hint', text: '누르면 크게, 휠로 확대, 끌어서 이동' }), tiltNote(r.layout), zoomBox(img)]))]), right]));
         markLayout(img, r);
-        // 전체 페이지 수정: 이 쪽 전체에 한 번에 적용하는 버튼(맨 위, 검정 테두리 상자)
-        if (r.cmp || r.ai_error || r.clova != null || r.ai != null) {
-          const texts = r.cmp ? r.cmp.diffs.filter((d) => d.kind === 'text') : [];
-          const dec = (r.review && r.review.d) || {};
-          const pg = r.review && r.review.page;
-          const allOf = (side) => (r.cmp && (r.cmp.big || r.grid) ? pg === side : !pg && texts.length > 0 && texts.every((d) => (dec[d.id] || {}).pick === side));
-          const sideBtn = (eng, side, label) => el('button', { type: 'button', class: `ocr-eng-btn ocr-eng-${eng}` + (allOf(side) ? ' picked' : ''),
-            text: allOf(side) ? `✓ ${label}` : label, disabled: !r.cmp,
-            onclick: () => decide(side === 'ai' ? { all_ai: true } : { all_clova: true }) });
-          right.appendChild(el('div', { class: 'ocr-page-box' }, [
-            el('h3', { text: '전체 페이지 수정' }),
-            el('div', { class: 'ocr-page-btns' }, [
-              sideBtn('clova', 'clova', 'CLOVA 선택'), sideBtn('qwen', 'ai', 'Qwen 선택'),
-              r.review && r.review.s && Object.keys(r.review.s).length
-                ? el('button', { type: 'button', class: 'wiz-btn', text: '제안대로 고르기', title: 'AI 제안을 이 쪽 모든 차이에 고릅니다(차이마다 [이 제안 고르기]도 있음)', onclick: () => decide({ accept_suggest: true }) })
-                : r.cmp && (r.cmp.big || r.grid) ? mergeCtl(r)
-                : el('button', { type: 'button', class: 'wiz-btn', text: 'AI 제안', disabled: !(r.cmp && !r.cmp.big && texts.length), title: '차이 난 글자와 앞뒤 문맥만 글 AI에 보내 어느 쪽이 맞을지 제안을 받습니다', onclick: () => suggest(r) }),
-              el('button', { type: 'button', class: pg === 'edit' ? 'primary' : '', text: pg === 'edit' ? '✓ 직접 입력함' : '직접 입력', onclick: () => editWhole(r) })]),
-            pg === 'edit' ? el('div', { class: 'warn', style: 'margin-top:8px' }, [r.review.src === 'merge' ? '이 쪽은 AI 조합 글을 씁니다(왼쪽 최종 글에서 더 고칠 수 있음). ' : '이 쪽은 통째로 직접 고친 글을 씁니다(아래 차이 고르기는 쓰이지 않음). ',
-              el('button', { type: 'button', class: 'small', text: '직접 입력 취소', onclick: () => decide({ page: null }) })]) : null,
-          ]));
+        // v1.1.10(사용자 지정 2026-12-03): 차이마다 고르지 않고, 읽은 엔진(1~2개)의 쪽 전체 글을 나란히 보고 통째로 고름
+        const es = r.engines || [];
+        const two = es.length === 2;
+        const pg = r.review && r.review.page;
+        const L = (e) => (r.labels || {})[e] || e;
+        const pickBtn = (e) => el('button', { type: 'button', class: `ocr-eng-btn ocr-eng-${e}` + (r.pick === e ? ' picked' : ''),
+          text: r.pick === e ? `✓ ${L(e)} 글 씀${r.auto ? ' (기본)' : ''}` : `${L(e)} 선택`, disabled: r.texts[e] == null,
+          title: r.texts[e] == null ? `${L(e)}이(가) 이 쪽을 읽지 못했습니다` : `이 쪽 글을 ${L(e)} 결과로 씁니다`, onclick: () => decide({ page: e }) });
+        right.appendChild(el('div', { class: 'ocr-page-box' }, [
+          el('h3', { text: '이 쪽 글 고르기' }),
+          el('div', { class: 'ocr-page-btns' }, [...es.map(pickBtn), two ? mergeCtl(r) : '',
+            el('button', { type: 'button', class: pg === 'edit' ? 'primary' : '', text: pg === 'edit' ? '✓ 직접 입력함' : '직접 입력', onclick: () => editWhole(r) })]),
+          pg === 'edit' ? el('div', { class: 'warn', style: 'margin-top:8px' }, [r.review.src === 'merge' ? '이 쪽은 AI 조합 글을 씁니다(왼쪽 최종 글에서 더 고칠 수 있음). ' : '이 쪽은 통째로 직접 고친 글을 씁니다. ',
+            el('button', { type: 'button', class: 'small', text: '직접 입력 취소', onclick: () => decide({ page: null }) })]) : '',
+        ]));
+        es.filter((e) => e !== 'clova' && r.errors[e] != null).forEach((e) => right.appendChild(visionFailBox(bid, r, e, (x) => { if (x.page === cur) draw(x); })));
+        if (r.errors.clova != null) right.appendChild(el('div', { class: 'ocr-qwen-fail' }, [el('b', { text: 'CLOVA가 이 쪽을 읽지 못했습니다.' }), el('div', { class: 'ocr-qwen-why', text: `이유: ${r.errors.clova}` }),
+          el('div', { text: '페이지 묶기 화면의 [실패한 쪽만 다시 읽기]로 다시 보낼 수 있습니다.' })]));
+        if (two && r.ratio != null) {
+          right.appendChild(r.grid && r.pick !== 'clova'
+            ? el('div', { class: 'warn', text: `원고지(칸마다 한 글자)로 보여 ${L(r.pick)} 결과를 씁니다. CLOVA는 원고지 손글씨를 칸마다 띄어 읽고 잘 못 읽어서 섞으면 오히려 틀어집니다. 원본을 보고 다르면 다른 쪽을 고르거나 [직접 입력]을 쓰세요.` })
+            : r.need ? el('div', { class: 'warn', text: `두 결과가 많이 다릅니다(비슷한 정도 ${Math.round(r.ratio * 100)}%). 원본을 보고 맞는 쪽을 고르거나, [두 결과 조합하기]·[직접 입력]을 쓰세요.` })
+            : el('p', { class: 'hint', text: `두 결과의 비슷한 정도 ${Math.round(r.ratio * 100)}%` }));
         }
-        if (qwenNeedsRetry(r)) right.appendChild(qwenFailBox(bid, r, (x) => { if (x.page === cur) draw(x); }));
-        else if (!r.cmp) right.appendChild(el('p', { class: 'hint', text: '이 쪽은 비교할 두 결과가 없습니다.' }));
-        if (r.cmp && (r.cmp.big || r.grid)) right.appendChild(bigPage(r)); // 원고지 쪽도 통째로 고르게(v1.1.9)
-        else if (r.cmp) right.appendChild(diffList(r));
+        right.appendChild(el('div', { class: 'ocr-eng-pair' + (two ? '' : ' one') }, es.map((e) => el('div', { class: `ocr-eng ocr-eng-${e} ocr-big-col` + (r.pick === e ? ' using' : '') }, [
+          el('div', { class: 'ocr-eng-label', text: `${L(e)}${r.pick === e ? ' — 지금 쓰는 글' : ''}` }),
+          el('div', { class: 'ocr-big-text', text: r.texts[e] != null ? (r.texts[e] || '(글자 없음)') : '(읽지 못함)' })]))));
+        const mb = mergeBox(r);
+        if (mb) right.appendChild(mb);
+        if (['frozen', 'legacy'].includes(r.pick)) right.appendChild(el('div', { class: 'warn', text: '이 쪽은 이전 버전에서 만든 글을 그대로 씁니다(왼쪽 최종 글). 위에서 한쪽을 고르거나 [직접 입력]·그림 설명 켜고 끄기를 하면 새 방식으로 다시 정합니다.' }));
+        if (two && !pg && !['frozen', 'legacy'].includes(r.pick)) right.appendChild(el('p', { class: 'hint', text: `고르지 않으면 ${r.grid ? '원고지 쪽이라 그림 AI' : `먼저 고른 엔진(${L(es[0])})`} 글을 씁니다${r.errors[es[0]] != null ? '(그 엔진이 못 읽은 쪽은 다른 쪽 글)' : ''}.` }));
         if (r.figures.length) {
-          right.appendChild(el('div', { class: 'wsection' }, [el('h3', { text: '그림 설명 (Qwen이 본 것 — 확인하세요)' }),
+          right.appendChild(el('div', { class: 'wsection' }, [el('h3', { text: `그림 설명 (${L(r.fig_engine)}이 본 것 — 확인하세요)` }),
             ...r.figures.map((f) => el('div', { class: 'snip', style: 'max-width:none', text: `[그림: ${f.desc}]` })),
             el('label', { class: 'inline', style: 'display:block;margin-top:6px' }, [el('input', { type: 'checkbox', checked: r.figs, onchange: (e) => decide({ figs: e.target.checked }) }), ' 본문에 그림 설명 넣기']),
-            el('p', { class: 'hint', text: '그림이 없는데 설명이 있거나 틀렸으면 끄세요. 끄면 CLOVA가 읽은 그림 속 글자가 그대로 남습니다.' })]));
+            el('p', { class: 'hint', text: '그림이 없는데 설명이 있거나 틀렸으면 끄세요. CLOVA 글을 쓸 때 끄면 CLOVA가 읽은 그림 속 글자가 그대로 남습니다.' })]));
         }
         finalSlot.classList.add('ocr-final-slot');
         finalSlot.append(el('div', { class: 'muted ocr-fold-hint', text: '학번·이름 줄은 다음 단계에서 빠집니다. 글을 누르면 바로 고칠 수 있습니다' }),
           el('div', { class: 'ocr-final-text', title: '누르면 고치기', text: r.final || '(글자 없음)', onclick: (e) => editWhole(r, e) }));
         bodyEl.scrollTop = keep;
-        const first = bodyEl.querySelector('.ocr-diff:not(.done)');
-        if (first && !keep) first.focus();
-      }
-      function diffList(r) {
-        const wrap = el('div', {});
-        const dec = (r.review && r.review.d) || {};
-        const texts = r.cmp.diffs.filter((d) => d.kind === 'text');
-        const figs = r.cmp.diffs.filter((d) => d.kind === 'figure');
-        if (!texts.length) wrap.appendChild(el('p', { class: 'hint', text: '두 결과가 같습니다(띄어쓰기 차이는 빼고 비교).' }));
-        const show = (s) => (s === '' ? '(없음)' : s.replace(/\n/g, ' ⏎ '));
-        texts.forEach((d, i) => {
-          const c = dec[d.id];
-          const pick = c ? c.pick : null;
-          const crop = el('img', { alt: '원본 줄', style: 'display:block;max-width:100%;max-height:120px' });
-          const cropBox = zoomBox(crop, el('div', { class: 'zb-crop' }));
-          if (d.box) api.inbox_scan_crop(bid, r.page, d.box, r.w, r.h, d.clip || null).then((x) => { if (x && x.ok) crop.src = x.src; });
-          // 엔진별 결과 칸(CLOVA 초록·Qwen 보라)과 그 아래 같은 폭 고르기 버튼
-          const engBox = (eng, mid) => el('div', { class: `ocr-eng ocr-eng-${eng}` }, [
-            el('div', { class: 'ocr-eng-label', text: eng === 'clova' ? 'CLOVA' : 'Qwen' }),
-            el('div', { class: 'ocr-eng-text' }, [d.before, mid === '' ? el('mark', { class: 'ocr-empty', text: '(없음)' }) : el('mark', { text: show(mid) }), d.after]),
-            el('button', { type: 'button', class: 'ocr-eng-btn' + (pick === (eng === 'clova' ? 'clova' : 'ai') ? ' picked' : ''),
-              text: pick === (eng === 'clova' ? 'clova' : 'ai') ? `✓ ${eng === 'clova' ? 'CLOVA' : 'Qwen'} 인식 선택됨` : `${eng === 'clova' ? '①' : '②'} ${eng === 'clova' ? 'CLOVA' : 'Qwen'} 인식으로 선택`,
-              onclick: () => decide({ d: { [d.id]: { pick: eng === 'clova' ? 'clova' : 'ai' } } }) })]);
-          const input = el('input', { type: 'text', value: pick === 'edit' ? c.text : d.clova, style: 'width:12em', placeholder: '고친 글' });
-          const sg = ((r.review && r.review.s) || {})[d.id];
-          const sgLine = sg ? el('div', { class: sg.new ? 'warn' : 'hint', style: 'margin-top:6px' }, [
-            `💡 AI 제안: ${{ clova: 'CLOVA 인식', ai: 'Qwen 인식', merge: '합친 글' }[sg.pick]} "${show(sg.text)}"${sg.reason ? ' — ' + sg.reason : ''}`,
-            sg.new ? el('b', { text: ' ⚠ 두 후보에 없는 글자를 만들었습니다(그림을 보지 못한 짐작). 원본을 꼭 확인하세요.' }) : null,
-            sg.unchecked ? el('b', { text: ' (글이 길어 두 후보에서 나온 글자인지 자동으로 확인하지 못했습니다. 원본을 확인하세요.)' }) : null,
-            !pick ? el('button', { type: 'button', class: 'small', style: 'margin-left:6px', text: '이 제안 고르기', onclick: () => decide({ d: { [d.id]: sg.pick === 'merge' ? { pick: 'edit', text: sg.text } : { pick: sg.pick } } }) }) : null]) : null;
-          const row = el('div', { class: 'ref-card ocr-diff' + (pick ? ' done' : ''), tabindex: 0 }, [
-            el('div', { class: 'rcard-head' }, [el('b', { text: `차이 ${i + 1}` }), pick ? el('span', { class: 'tag', text: { clova: '✓ CLOVA 인식 선택됨', ai: '✓ Qwen 인식 선택됨', edit: '직접 고침' }[pick] }) : null]),
-            d.box ? cropBox : el('div', { class: 'muted', text: '(이 곳의 원본 위치를 알 수 없어 왼쪽 원본에서 찾아 주세요)' }),
-            el('div', { class: 'ocr-eng-pair' }, [engBox('clova', d.clova), engBox('qwen', d.ai)]),
-            sgLine,
-            el('div', { class: 'map-row', style: 'flex-wrap:wrap;gap:6px;margin-top:8px' }, [
-              input, el('button', { type: 'button', class: 'small' + (pick === 'edit' ? ' primary' : ''), text: '직접 고치기', onclick: () => decide({ d: { [d.id]: { pick: 'edit', text: input.value } } }) }),
-              pick ? el('button', { type: 'button', class: 'small', text: '고른 것 취소', onclick: () => decide({ d: { [d.id]: null } }) }) : null]),
-          ]);
-          row.addEventListener('keydown', (e) => {
-            if (e.target.tagName === 'INPUT') return;
-            if (e.key === '1') decide({ d: { [d.id]: { pick: 'clova' } } });
-            else if (e.key === '2') decide({ d: { [d.id]: { pick: 'ai' } } });
-            else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-              const all = [...wrap.querySelectorAll('.ocr-diff')];
-              const n = all[all.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)];
-              if (n) { e.preventDefault(); n.focus(); n.scrollIntoView({ block: 'nearest' }); }
-            }
-          });
-          wrap.appendChild(row);
-        });
-        if (texts.length) wrap.appendChild(el('p', { class: 'hint', text: '차이 칸을 누른 뒤 키보드 1 = CLOVA, 2 = Qwen, ↑↓ = 다른 차이로.' }));
-        if (figs.length) wrap.appendChild(el('div', { class: 'snip', style: 'max-width:none', text: `그림 속 글자 ${figs.length}곳: CLOVA가 본문에 넣은 그림 이름표(${figs.map((d) => show(d.clova)).join(' / ')}). 그림 설명을 넣으면 그 설명이 대신합니다.` }));
-        return wrap;
-      }
-      async function suggest(r) {
-        const n = r.cmp.diffs.filter((d) => d.kind === 'text').length;
-        const fixModel = (cfg.ocr_fix_model || '').trim() || ((cfg.models || [])[cfg.default_model || 0] || '');
-        const sgHtml = '<div class="ocr-sugg-note"><div class="ocr-sugg-title">AI 제안을 받기 전에 확인하세요</div><ol>'
-          + `<li><div class="pt">글자만 보냅니다</div><div class="ex">차이 ${n}곳의 두 후보와 앞뒤 몇 글자만 보냅니다.<br>그림은 보내지 않습니다.</div></li>`
-          + '<li><div class="pt">이름·학번은 ○로 지웁니다</div><div class="ex">명렬의 이름·학번과 학번·이름 칸의 값을 지웁니다.<br>본문에 쓴 다른 이름까지 다 찾지는 못합니다.</div></li>'
-          + '<li><div class="pt">확정은 직접 하세요</div><div class="ex">AI는 그림을 못 보고 문맥으로 짐작합니다.<br>제안은 미리 표시만 하고,<br>두 후보에 없는 글자를 만들면 ⚠로 알립니다.</div></li></ol>'
-          + `<div class="ocr-sugg-model">제안 모델: <b>${escHtml(fixModel || '(모델 없음)')}</b><div class="muted">설정 › 연결·모델의 'OCR 보정 모델'${(cfg.ocr_fix_model || '').trim() ? '' : ' (빈칸이라 기본 모델)'}</div></div></div>`;
-        if (!(await modal(sgHtml, true, true, '제안 받기'))) return;
-        const res = await mutate('inbox_scan_suggest', bid, r.page);
-        if (res) { if (res.page === cur) draw(res); toast(`${res.page + 1}쪽 제안을 받았습니다. 비용 $${(+res.suggest_cost || 0).toFixed(4)}`); }
-      }
-      function bigPage(r) {
-        const pick = r.review && r.review.page;
-        const col = (label, text) => el('div', { class: `ocr-eng ocr-eng-${label === 'CLOVA' ? 'clova' : 'qwen'} ocr-big-col` }, [
-          el('div', { class: 'ocr-eng-label', text: label }), el('div', { class: 'ocr-big-text', text: text || '(글자 없음)' })]);
-        return el('div', {}, [
-          r.grid
-            ? el('div', { class: 'warn', text: '원고지(칸마다 한 글자)로 보여 Qwen 결과를 통째로 씁니다. CLOVA는 원고지 손글씨를 칸마다 띄어 읽고 잘 못 읽어서 섞으면 오히려 틀어집니다. 원본을 보고 다르면 [CLOVA 선택]이나 [직접 입력]을 쓰세요.' })
-            : el('div', { class: 'warn', text: `두 결과가 크게 다릅니다(비슷한 정도 ${Math.round(r.cmp.ratio * 100)}%). 표·두 단·그림 속 글자가 많은 쪽에서 자주 생깁니다. 원본을 보고 한쪽을 통째로 고르거나 직접 고치세요.` }),
-          el('div', { class: 'ocr-eng-pair' }, [col('CLOVA', r.clova), col('Qwen', r.ai)]),
-          mergeBox(r),
-          pick ? el('span', { class: 'tag', style: 'margin-top:6px', text: pick === 'edit' && r.review.src === 'merge' ? '✓ AI 조합 글 선택됨' : { clova: '✓ CLOVA 인식 선택됨', ai: '✓ Qwen 인식 선택됨', edit: '직접 고침' }[pick] }) : el('p', { class: 'hint', text: '위 [CLOVA 선택]·[Qwen 선택]으로 한쪽을 통째로 고르거나, [두 결과 조합하기]로 두 글을 합친 글을 받아 쓰거나, [직접 입력]하세요. 고르지 않으면 CLOVA 글을 씁니다.' }),
-        ]);
       }
       // ----- 통째로 검토 쪽: 두 결과 조합하기(사용자 지정 2026-11-24) -----
       function mergeCtl(r) {
         const ms = mergeModels();
-        return el('button', { type: 'button', class: 'wiz-btn', text: '두 결과 조합하기', disabled: !ms.length,
+        return el('button', { type: 'button', class: 'wiz-btn', text: '두 결과 조합하기', disabled: !ms.length || Object.keys(r.errors || {}).length > 0,
           title: ms.length ? '두 OCR의 쪽 전체 글을 글 AI에 보내 한 편으로 합친 글을 받습니다(그림은 보내지 않음, 이름·학번은 ○로 지움). 모델은 다음 창에서 고릅니다' : '설정 › 연결·모델에서 AI 모델을 먼저 등록하세요',
           onclick: () => merge(r) });
       }
       async function merge(r) {
-        const na = (r.clova || '').length, nb = (r.ai || '').length;
+        const es = r.engines;
+        const L = (e) => (r.labels || {})[e] || e;
+        const na = (r.texts[es[0]] || '').length, nb = (r.texts[es[1]] || '').length;
         // 한쪽이 크게 틀렸을 쪽(원고지, 비슷한 정도 30% 미만)은 섞으면 오히려 틀어짐 — 통째로 고르기를 먼저 권함(v1.1.9 제보)
-        if (r.grid || (r.cmp && r.cmp.ratio < 0.3)) {
+        if (r.grid || (r.ratio != null && r.ratio < 0.3)) {
           const why = r.grid ? '원고지(칸마다 한 글자)로 보이는 쪽입니다. CLOVA는 원고지 손글씨를 칸마다 띄어 읽고 잘 못 읽습니다.'
-            : `두 결과가 거의 다릅니다(비슷한 정도 ${Math.round(r.cmp.ratio * 100)}%).`;
-          const wait = modal(`<div class="ocr-sugg-note"><div class="ocr-sugg-title">조합하기 전에 확인하세요</div><p class="warn">${escHtml(why)} 한쪽이 크게 틀렸을 가능성이 높아, 둘을 섞으면 틀린 글자가 끼어들 수 있습니다.</p><p>원본을 보고 맞는 쪽을 통째로 고르기를 권합니다.</p><div class="map-row" style="gap:6px"><button type="button" class="ocr-eng-btn ocr-eng-qwen" id="mergeUseQwen">Qwen 선택</button><button type="button" class="ocr-eng-btn ocr-eng-clova" id="mergeUseClova">CLOVA 선택</button></div></div>`, true, true, '그래도 조합하기');
+            : `두 결과가 거의 다릅니다(비슷한 정도 ${Math.round(r.ratio * 100)}%).`;
+          const wait = modal(`<div class="ocr-sugg-note"><div class="ocr-sugg-title">조합하기 전에 확인하세요</div><p class="warn">${escHtml(why)} 한쪽이 크게 틀렸을 가능성이 높아, 둘을 섞으면 틀린 글자가 끼어들 수 있습니다.</p><p>원본을 보고 맞는 쪽을 통째로 고르기를 권합니다.</p><div class="map-row" style="gap:6px">${es.map((e) => `<button type="button" class="ocr-eng-btn ocr-eng-${e}" id="mergeUse_${e}">${escHtml(L(e))} 선택</button>`).join('')}</div></div>`, true, true, '그래도 조합하기');
           let picked = null;
-          [['mergeUseQwen', 'all_ai'], ['mergeUseClova', 'all_clova']].forEach(([id, k]) => { const btn = $(id); if (btn) btn.onclick = () => { picked = k; $('modalCancel').click(); }; });
-          if (!(await wait)) { if (picked) decide({ [picked]: true }); return; }
+          es.forEach((e) => { const btn = $(`mergeUse_${e}`); if (btn) btn.onclick = () => { picked = e; $('modalCancel').click(); }; });
+          if (!(await wait)) { if (picked) decide({ page: picked }); return; }
         }
-        const model = await mergeConfirm({ what: `이 쪽의 CLOVA 글(${na}자)과 Qwen 글(${nb}자)을 글 AI에 보냅니다.`, nIn: na + nb + 700, nOut: Math.max(na, nb) });
+        const model = await mergeConfirm({ what: `이 쪽의 ${L(es[0])} 글(${na}자)과 ${L(es[1])} 글(${nb}자)을 글 AI에 보냅니다.`, nIn: na + nb + 700, nOut: Math.max(na, nb) });
         if (model === null) return;
         // 일반 AI 변환과 같은 진행 상자(경과·[바로 중지]). 실패하면 상자에 이유를 보여 준다
         const out = await aiRunJobs({ title: `두 결과 조합하기 (${r.page + 1}쪽)`, jobs: [{ label: `${r.page + 1}쪽`, run: () => api.inbox_scan_merge(bid, r.page, model) }] });
@@ -8676,7 +8810,8 @@
         const view = slot.querySelector('.ocr-final-text');
         const off = view && ev ? caretOffsetAt(view, ev) : -1;
         // 입력 칸을 보기 칸 높이에 맞춰 줄 위치가 그대로 오게(왼쪽은 따로 스크롤됨)
-        if (view && view.offsetHeight) ta.style.height = `${Math.max(260, Math.min(view.offsetHeight + 6, 4000))}px`;
+        if (view && view.offsetHeight) ta.style.height = `${Math.max(260, view.offsetHeight + 6)}px`; // 바로 보기 칸 높이로 시작(커서 자리 맞춤)
+        fitFinalTa(ta, 260); // 그 뒤 글 높이 + 한 줄로(칸 안 스크롤 없게)
         slot.classList.add('editing'); box.classList.add('editing');
         if (view) view.hidden = true;
         const bar = el('div', { class: 'map-row', style: 'gap:6px;margin-top:6px' }, [
@@ -8690,43 +8825,48 @@
     });
   }
   // OCR 읽기(처음 시작·실패한 쪽만 다시·다른 엔진으로도 읽기): AI 변환과 같은 진행 상자(사용자 지정 2026-11-25)
-  function runOcr(b, per, mode, opts) {
-    mode = mode || 'clova';
-    const title = mode === 'ai' ? 'Qwen으로 스캔 읽기' : mode === 'hybrid' ? 'CLOVA와 Qwen으로 스캔 읽기' : 'CLOVA OCR로 스캔 읽기';
-    const pg = aiProgress(title, 1, () => api.inbox_ocr_stop(), null, {
-      first: mode === 'ai' ? 'Qwen에 보내는 중…' : mode === 'hybrid' ? 'CLOVA와 Qwen에 보내는 중…' : 'CLOVA OCR에 보내는 중…',
+  // OCR 읽기(v1.1.10): engines = 엔진 목록 1~2개(앞이 기본). 예전 이름(clova|ai|hybrid)도 받음
+  const ENG_LABEL = { clova: 'CLOVA', qwen: 'Qwen', gemini: 'Gemini' };
+  // 엔진을 쓸 키가 있는지(v1.1.10): CLOVA는 Secret Key·Invoke URL 둘 다, 그림 AI는 OpenRouter 키
+  const engKeyOk = (e) => (e === 'clova' ? !!((cfg.clova_url || '').trim() && (cfg.clova_secret || '').trim()) : !!(cfg.openrouter_key || '').trim());
+  const engsOf = (m) => (Array.isArray(m) ? m : ({ clova: ['clova'], ai: ['qwen'], hybrid: ['clova', 'qwen'] }[m || 'clova'] || ['clova']));
+  function runOcr(b, per, engines, opts) {
+    const es = engsOf(engines);
+    const names = es.map((e) => ENG_LABEL[e]).join('와 ');
+    const pg = aiProgress(es.length === 2 ? `${names}로 스캔 읽기` : `${names}로 스캔 읽기`, 1, () => api.inbox_ocr_stop(), null, {
+      first: `${names}에 보내는 중…`,
       stopText: '중지', stopDone: '중지하는 중 — 이미 보낸 쪽을 받으면 멈춥니다',
-      stopTitle: '이미 보낸 쪽은 결과를 받아 저장하고(비용이 이미 들었으므로), 남은 쪽은 보내지 않습니다. 다시 시작하면 남은 쪽만 읽습니다.',
+      stopTitle: '이미 받은 쪽은 저장해 두고(비용이 이미 들었으므로), 남은 쪽은 보내지 않습니다. 다시 시작하면 남은 쪽만 읽고, 받은 쪽까지만 쓰고 넘어갈 수도 있습니다.',
       wait: '멈춘 것이 아니니 기다려 주세요. 쪽 수가 많으면 몇 분 걸릴 수 있습니다.' });
     SC.pg = pg;
     SC.prog = {};
-    api.inbox_scan_ocr(b.id, per, mode, opts || {}).then((r) => {
+    api.inbox_scan_ocr(b.id, per, es, opts || {}).then((r) => {
       if (!r || !r.ok) { if (SC.pg === pg) SC.pg = null; pg.finish([], ''); alertBox((r && r.error) || 'OCR을 시작하지 못했습니다.'); return; }
       if (r.clova) SC.prog.clova = { done: 0, total: 1 };
-      if (r.ai_pages) SC.prog.ai = { done: 0, total: r.ai_pages };
+      Object.entries(r.vision || {}).forEach(([e, n]) => { if (n) SC.prog[e] = { done: 0, total: n }; });
       ocrShow(r.clova || r.ai_pages ? '' : '이미 읽은 결과로 정리하는 중…');
     });
   }
-  // 진행: CLOVA는 10쪽 구간, Qwen은 쪽 수. 막대는 두 엔진을 합친 수
+  // 진행: CLOVA는 10쪽 구간, 그림 AI는 쪽 수. 막대는 엔진을 합친 수
   function ocrShow(note) {
     if (!SC.pg) return;
-    const c = SC.prog.clova, a = SC.prog.ai;
-    const total = (c ? c.total : 0) + (a ? a.total : 0);
-    const done = (c ? c.done : 0) + (a ? a.done : 0);
+    const ps = Object.entries(SC.prog || {});
+    const total = ps.reduce((t, [, x]) => t + x.total, 0);
+    const done = ps.reduce((t, [, x]) => t + x.done, 0);
     SC.pg.setTotal(total || 1);
-    SC.pg.set(Math.min(done, total || 1), 0, note || [c && `CLOVA ${c.done} / ${c.total}구간`, a && `Qwen ${a.done} / ${a.total}쪽`].filter(Boolean).join(' · '), done < total ? 1 : 0);
+    SC.pg.set(Math.min(done, total || 1), 0, note || ps.map(([e, x]) => `${ENG_LABEL[e] || e} ${x.done} / ${x.total}${e === 'clova' ? '구간' : '쪽'}`).join(' · '), done < total ? 1 : 0);
   }
   function ocrEvent(ev) {
     if (ev.type === 'ocr_progress') {
       SC.prog = SC.prog || {};
-      SC.prog[ev.engine === 'ai' ? 'ai' : 'clova'] = { done: ev.done, total: ev.total };
+      SC.prog[ev.engine === 'ai' ? 'qwen' : ev.engine] = { done: ev.done, total: ev.total };
       ocrShow();
       return;
     }
     if (SC.pg) { SC.pg.finish([], ''); SC.pg = null; }
     if (ev.type === 'ocr_done') {
       toast(`${ev.pages}쪽을 읽었습니다. 학생별로 묶인 것을 확인하세요.`);
-      const fails = [ev.clova_failed ? `CLOVA ${ev.clova_failed}쪽` : '', ev.ai_failed ? `Qwen ${ev.ai_failed}쪽` : ''].filter(Boolean).join(', ');
+      const fails = [ev.clova_failed ? `CLOVA ${ev.clova_failed}쪽` : '', ev.ai_failed ? `그림 AI ${ev.ai_failed}쪽` : ''].filter(Boolean).join(', ');
       if (fails) alertBox(`읽지 못한 쪽이 있습니다: ${fails}.${ev.ai_message ? ' ' + ev.ai_message : ''} 그 쪽은 다른 엔진의 글을 쓰고, 둘 다 못 읽었으면 빈 글입니다. [실패한 쪽만 다시 읽기]나 그 쪽 원본 보기의 [이 쪽 다시 시도]로 다시 보낼 수 있습니다(읽은 쪽은 다시 보내지 않음).`);
       SC.starts = null;
     }
@@ -8762,8 +8902,9 @@
           right.append(
             el('div', { class: 'map-row', style: 'flex-wrap:wrap;gap:6px;margin-bottom:6px' }, [
               el('button', { type: 'button', class: 'small', text: '✏️ 이 쪽 글 고치기', onclick: () => {
-                const ta = el('textarea', { rows: 14, style: 'width:100%' });
+                const ta = el('textarea', { rows: 2, style: 'width:100%' });
                 ta.value = r.final || '';
+                fitFinalTa(ta, 120);
                 textBox.replaceWith(el('div', {}, [ta, el('div', { class: 'map-row', style: 'gap:6px;margin-top:6px' }, [
                   el('button', { type: 'button', class: 'small primary', text: '저장', onclick: async () => { const x = await mutate('inbox_scan_decide', bid, +p, { page: 'edit', text: ta.value }); if (x) draw(x); } }),
                   el('button', { type: 'button', class: 'small', text: '취소', onclick: () => draw(r) })])]));
@@ -8771,15 +8912,15 @@
               } }),
               r.edited ? el('span', { class: 'tag', text: '직접 고침' }) : null,
               r.edited ? el('button', { type: 'button', class: 'small', text: '고친 것 되돌리기', onclick: async () => { if (!(await confirmBox('직접 고친 글을 지우고 OCR 결과로 돌아갑니다.', '되돌리기'))) return; const x = await mutate('inbox_scan_decide', bid, +p, { page: null }); if (x) draw(x); } }) : null,
-              r.cmp ? el('button', { type: 'button', class: 'small', text: '차이 검토 창 열기', onclick: () => { closeSheet(); showDiffReview(bid, +p); } }) : null,
+              (r.engines || []).length === 2 ? el('button', { type: 'button', class: 'small', text: '두 결과 보기', onclick: () => { closeSheet(); showDiffReview(bid, +p); } }) : null,
               el('span', { class: 'spacer' }),
               isSkip ? el('button', { type: 'button', class: 'small', text: '↩ 되살리기', onclick: () => { SC.skipped = SC.skipped.filter((x) => x !== +p); draw(r); } })
                 : el('button', { type: 'button', class: 'small btn-skip', text: '페이지 빼기', onclick: () => { SC.skipped.push(+p); draw(r); } })]),
             (r.figures || []).length ? el('div', { class: 'wsection', style: 'margin:0 0 8px' }, [
-              el('div', { class: 'col-label', text: '그림 설명 (Qwen이 본 것 — 확인하세요)' }),
+              el('div', { class: 'col-label', text: `그림 설명 (${(r.labels || {})[r.fig_engine] || '그림 AI'}이 본 것 — 확인하세요)` }),
               ...r.figures.map((f) => el('div', { class: 'snip', style: 'max-width:none', text: `[그림: ${f.desc}]` })),
               el('label', { class: 'inline', style: 'display:block;margin-top:4px' }, [el('input', { type: 'checkbox', checked: r.figs, onchange: async (e) => { const x = await mutate('inbox_scan_decide', bid, +p, { figs: e.target.checked }); if (x) draw(x); } }), ' 본문에 그림 설명 넣기'])]) : '', // append에 null을 넣으면 'null' 글자가 찍힘
-            qwenNeedsRetry(r) ? qwenFailBox(bid, r, draw) : '',
+            ...(r.engines || []).filter((e) => e !== 'clova' && (r.errors || {})[e] != null).map((e) => visionFailBox(bid, r, e, draw)),
             tiltNote(r.layout),
             r.layout && r.layout.cols === 2 ? el('div', { class: 'hint', text: r.layout.side && r.layout.side !== 'both' ? `${sideLabel(r.layout.side)} 읽었습니다(빨간 점선이 찾은 경계, 회색은 뺀 단).` : '2단으로 나눠 읽었습니다(그림의 빨간 점선이 찾은 단 경계). 왼쪽 단 → 오른쪽 단 순서입니다.' }) : '',
             el('div', { class: 'col-label', text: isSkip ? '뺀 쪽(창을 닫으면 목록에 반영, [확정하고 매칭으로] 때 저장)' : '이 쪽 글(학번·이름 줄은 다음 단계에서 빠짐)' }),
@@ -8887,7 +9028,7 @@
         const msel = fmtModel;
         const out = await aiRun({
           title: '성취기준 정리',
-          rows: [['과목', g ? g.label : ''], ['판단 못 한 줄', `${r.unknown}줄 (이 줄들의 역할만 AI에 묻습니다)`], ['모델', modelName(msel)]],
+          rows: [['과목', g ? g.label : ''], ['판단 못 한 줄', `${r.unknown}줄 (이 줄들의 역할만 AI에 묻습니다)`], ['모델', msel]],
           warn: '역할 판단을 위해 원문 줄과 앞뒤 문맥을 AI에 보냅니다. AI는 문장을 새로 쓰거나 지우지 않고 줄의 역할(단원·성취기준·수준 설명 등)만 정합니다. 정리본은 원문 줄을 그대로 옮겨 만들고, 원문이 모두 들어 있는지 검사합니다.',
           jobs: [{ run: () => api.standards_format(gidNow, text, true, msel.value) }],
         });
@@ -8938,7 +9079,7 @@
       if (!(await runPending(skey))) { alertBox(SAVE_FAIL_MSG); return; }
       const out = await aiRun({
         title: '성취기준 빈 곳 채우기',
-        rows: [['과목', g ? g.label : ''], ['빈 곳이 있는 줄', `${gl.length}줄 (이 줄들만 AI에 보냄)`], ['모델', modelName(fmtModel)]],
+        rows: [['과목', g ? g.label : ''], ['빈 곳이 있는 줄', `${gl.length}줄 (이 줄들만 AI에 보냄)`], ['모델', fmtModel]],
         warn: '수식이 있던 자리를 짧은 말로 채우거나 앞뒤를 잇습니다. 원문 글자는 지우거나 바꾸지 않게 하고, 그런 줄은 프로그램이 버립니다. 적용 전에 바뀐 줄을 보여 줍니다.',
         jobs: [{ run: () => api.standards_fill_gaps(gidNow, text, fmtModel.value) }],
       });
@@ -9143,7 +9284,7 @@
       if (!before.trim()) { toast('다듬을 내용이 없습니다.'); return; }
       const out = await aiRun({
         title: '활동 개요 다듬기',
-        rows: [['담당', `${name} / ${g ? g.label : ''}`], ['글', `${before.length}자`], ['모델', modelName(tidyModel)]],
+        rows: [['담당', `${name} / ${g ? g.label : ''}`], ['글', `${before.length}자`], ['모델', tidyModel]],
         warn: '한 줄에 활동 하나로 나누고 맞춤법·띄어쓰기만 고치게 합니다. 없는 내용은 더하지 않게 하며, 원문에 없던 낱말이 생기면 적용 전에 노랗게 알려 드립니다.',
         jobs: [{ run: () => api.outline_tidy(gidNow, itemNow, before, tidyModel.value) }],
       });
@@ -9458,7 +9599,7 @@
         try {
           out = await aiRun({
             title: `${basisRo(s.item)} 생성`, kind: 'synth',
-            rows: [['담당', s.label], ['학생', `${students.length}명 (학생마다 AI를 한 번씩 부름)`], ['기준', isSub ? `성취기준 ${bytesOf(stdTa.value)} Byte / 학생별 성취수준` : `활동 개요 ${lines.length}개 중 공통 ${common.size}개${Object.keys(own).length ? ` / 따로 고른 학생 ${students.filter((x) => own[x.student_no]).length}명` : ''}`], ['모델', modelName(model)]],
+            rows: [['담당', s.label], ['학생', `${students.length}명 (학생마다 AI를 한 번씩 부름)`], ['기준', isSub ? `성취기준 ${bytesOf(stdTa.value)} Byte / 학생별 성취수준` : `활동 개요 ${lines.length}개 중 공통 ${common.size}개${Object.keys(own).length ? ` / 따로 고른 학생 ${students.filter((x) => own[x.student_no]).length}명` : ''}`], ['모델', model]],
             warn: `학생관찰기록은 쓰지 않고 ${what}만으로 만듭니다. ${DROP_WARN} 같은 담당에서 먼저 만든 다른 학생 후보(최대 3개, 학번·이름 없음)도 함께 보내 표현이 겹치지 않게 합니다.${lvChanged.length ? ` 고른 성취수준(${lvChanged.length}명)은 실행할 때 명렬에도 저장됩니다.` : ''}`,
             before: async () => {
               await jobStart(); // 여러 명 생성 동안 학년도 전환·복원·업데이트와 겹치지 않게
@@ -9617,6 +9758,7 @@
       case 'update_progress':
         if (ev.stage === 'backup') $('updateText').textContent = '자료를 백업하는 중…';
         else if (ev.stage === 'download') $('updateText').textContent = `내려받는 중… ${Math.round((ev.done / ev.total) * 100)}%`;
+        updateSheetProgress(ev);
         break;
       case 'update_ready':
         updateReady(ev.version);
@@ -9631,6 +9773,7 @@
         $('updateText').textContent = `업데이트 실패: ${ev.message} (자세한 기록: 자료 폴더의 업데이트_기록.txt) `;
         addTo($('updateText'), el('button', { type: 'button', class: 'link', text: '릴리스 페이지 열기', onclick: () => api.open_url('https://github.com/kkchori511/sgb-juicer/releases/latest') }));
         $('updateNowBtn').disabled = false;
+        updateSheetDone(null, ev.message);
         break;
     }
   };
@@ -9638,6 +9781,7 @@
   // ---------- 묶기 ----------
   function bind() {
     document.querySelectorAll('.nav[data-panel]:not([data-item])').forEach((b) => b.addEventListener('click', () => showPanel(b.dataset.panel)));
+    $('navNotes').addEventListener('click', showReleaseNotes);
     document.querySelectorAll('.nav[data-item]').forEach((b) => b.addEventListener('click', () => openRecItem(b.dataset.item)));
     $('navRecFold').addEventListener('click', () => {
       if ($('app').classList.contains('collapsed')) { showPanel('records'); return; }
@@ -9729,7 +9873,15 @@
       if (r.available) { out.textContent = `새 버전 v${r.version}이(가) 있습니다.`; showUpdate(r); } else out.textContent = '최신 버전입니다.';
     });
     $('updateLaterBtn').addEventListener('click', () => { $('updateBar').hidden = true; });
-    $('updateNotesBtn').addEventListener('click', () => alertBox(updateInfo && updateInfo.notes ? updateInfo.notes : '변경 내용이 없습니다.'));
+    $('updateNotesBtn').addEventListener('click', () => {
+      if (!updateInfo) return;
+      const list = updateInfo.notes_list && updateInfo.notes_list.length ? updateInfo.notes_list : [{ version: updateInfo.version, notes: updateInfo.notes || '변경 내용이 없습니다.' }];
+      openSheet((box) => {
+        box.style.width = 'min(760px, 95vw)';
+        box.append(el('div', { class: 'sheet-head' }, [el('h2', { text: `v${updateInfo.version} 바뀐 점` }), el('span', { class: 'spacer' }), el('button', { type: 'button', text: '닫기', onclick: closeSheet })]),
+          el('div', { class: 'sheet-body' }, [notesBlock(list)]));
+      });
+    });
     $('updateNowBtn').addEventListener('click', async () => {
       if (!updateInfo) return;
       if (!updateInfo.can_apply) { api.open_url('https://github.com/kkchori511/sgb-juicer/releases/latest'); return; }
@@ -9740,15 +9892,17 @@
         if (!typed) return;
       } else if (!(await confirmBox(`v${updateInfo.version}로 업데이트합니다.\n자료를 먼저 백업한 뒤 새 버전을 내려받고 앱을 다시 시작합니다.`, '업데이트'))) return;
       $('updateNowBtn').disabled = true;
+      openUpdateSheet(updateInfo);
       let r = await api.update_apply(typed);
       if (r && !r.ok && r.code === 'need_confirm') {
         // 안내 글을 못 받은 채로 눌렀으면: 다시 확인해 안내와 입력 칸을 띄운다
         const c = await api.update_check();
         if (c && c.ok && c.available) { updateInfo = c; typed = c.warning ? await updateWarnSheet(c) : null; }
+        if (typed) openUpdateSheet(updateInfo); // 경고 입력 창이 진행 창을 가렸으니 다시 연다(Codex 검토 9)
         r = typed ? await api.update_apply(typed) : null;
       }
-      if (r && !r.ok) alertBox(r.error || '업데이트하지 못했습니다.');
-      if (!r || !r.ok) $('updateNowBtn').disabled = false;
+      if (r && !r.ok) { if (!updateSheetDone(null, r.error || '업데이트하지 못했습니다.')) alertBox(r.error || '업데이트하지 못했습니다.'); }
+      if (!r || !r.ok) { $('updateNowBtn').disabled = false; if (!r) closeSheet(); }
     });
     $('recSlot').addEventListener('change', async (e) => {
       const want = e.target.value;
@@ -10033,10 +10187,8 @@
       if (!cfg.openrouter_key) W.step = 1;
       renderWizard();
     } else if (!(cfg.openrouter_key || '').trim()) {
-      showPanel('settings');
-      showSettingsTab('conn');
-      $('orGuide').open = true;
-      actionToast('OpenRouter API 키가 없습니다. 키를 넣어야 AI 기능을 쓸 수 있습니다(자료 조회는 됩니다).', '현황판 보기', () => showPanel('dashboard'), 15000);
+      showPanel('dashboard'); // 키가 없어도 기본 작업은 되게 — 설정 화면으로 끌고 가지 않고 안내만(v1.1.10)
+      actionToast('OpenRouter API 키가 없어 AI 기능은 쓸 수 없습니다(자료 정리·조회는 됩니다).', '설정으로 가기', () => { showPanel('settings'); showSettingsTab('conn'); $('orGuide').open = true; }, 15000);
     } else {
       showPanel('dashboard');
     }
