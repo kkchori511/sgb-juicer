@@ -70,6 +70,32 @@ def test_store_and_switch():
     assert ok(api.inbox_scan_set_cols(bid, "two", "both"))["ai_reset"] == 0
 
 
+def test_grid_page_uses_qwen():
+    """원고지 쪽(v1.1.9): 아무것도 안 골랐으면 Qwen 글을 통째로, [CLOVA 선택]하면 CLOVA 글."""
+    from tests.test_ocr_layout import word
+    ws = [word("가", 60 + k * 60, 100 + i * 50, 100 + k * 60, 130 + i * 50) for i in range(8) for k in range(20) if k not in (9, 10)]
+    grid = {"lines": [{"text": "가 가 나 가", "box": None}], "w": 1400, "h": 1000, "fail": "", "words": ws}
+    api = Api()
+    api.attach(W())
+    hr = ok(api.add_group({"kind": "club", "name": "원고지반"}))["id"]
+    bid = ok(api.inbox_create("원고지", hr, "club"))["id"]
+    ok(api.inbox_scan_pick(bid))
+    ib = api._ib()
+    ib.scan_set_mode(bid, "hybrid", 1, 0.0, "q")
+    ib.scan_store(bid, "clova", pages=[grid, grid])  # dummy.pdf는 2쪽
+    for p in (0, 1):
+        ib.scan_store(bid, "ai", ai_page=(p, {"lines": [{"text": "한문을 배우는 이유", "unreadable": False}], "figures": [], "cost": 0}))
+    r = ok(api.inbox_scan_compare(bid, 0))
+    assert r["grid"] and r["review"]["page"] == "ai" and r["unreviewed"] == 0 and r["final"] == "한문을 배우는 이유", r
+    r = ok(api.inbox_scan_decide(bid, 0, {"all_clova": True}))
+    assert r["review"]["page"] == "clova" and r["final"] == "가 가 나 가", r["final"]
+    r = ok(api.inbox_scan_decide(bid, 0, {"reset": True}))
+    assert r["final"] == "한문을 배우는 이유"
+    # 조합: 원고지 쪽이면 CLOVA를 믿지 말라는 참고를 붙여 보냄
+    from app import ocr_compare
+    assert "원고지" in ocr_compare.merge_user("a", "b", True) and "원고지" not in ocr_compare.merge_user("a", "b")
+
+
 def test_crop_png():
     from app import ocr_vision
     full = ocr_vision.render_png(PDF, 0, 0.0, width=400)
@@ -82,5 +108,6 @@ def test_crop_png():
 
 if __name__ == "__main__":
     test_store_and_switch()
+    test_grid_page_uses_qwen()
     test_crop_png()
     print("LAYOUT STORE OK")

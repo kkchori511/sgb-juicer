@@ -69,11 +69,27 @@ def test_flow():
     ok(api.inbox_stage(bid, "match"))
     ok(api.inbox_exclude([r["id"] for r in vv["rows"] if r["state"] == "excluded"], "", False))
     assert ok(api.inbox_view(bid))["counts"] == {"confirmed": 2, "suggested": 1, "none": 1, "excluded": 0, "sent": 0}
+    # 고른 행만 다음 단계로(v1.1.9): 고르지 않은 확정 행은 '이번에 안 보냄'으로 빼고, 제외 취소하면 확정으로 되살아남
+    c0 = [r for r in ok(api.inbox_view(bid))["rows"] if r["state"] == "confirmed"][0]
+    ok(api.inbox_exclude([c0["id"]], "이번에 안 보냄"))
+    assert ok(api.inbox_view(bid))["counts"]["confirmed"] == 1
+    ok(api.inbox_exclude([c0["id"]], "", False))
+    assert ok(api.inbox_view(bid))["counts"] == {"confirmed": 2, "suggested": 1, "none": 1, "excluded": 0, "sent": 0}
     assert not api.inbox_send(bid)["ok"]
     ok(api.inbox_confirm_suggested(bid))
     none_row = [r for r in ok(api.inbox_view(bid))["rows"] if r["state"] == "none"][0]
     assert not api.inbox_set_student(none_row["id"], "29999")["ok"]
     ok(api.inbox_exclude([none_row["id"]], "다른 반"))
+    # 원문 저장(v1.1.9): 확정 행만, 학번 순, 정제 전 원문
+    import tempfile as _tf
+    from openpyxl import load_workbook
+    from app import export as _ex
+    _b, raw = api._ib().raw_rows(bid)
+    assert [r["student_no"] for r in raw] == sorted(r["student_no"] for r in raw) and len(raw) == 3 and raw[0]["content"] == "첫 줄\n둘째 줄", raw
+    xp = os.path.join(_tf.mkdtemp(), "raw.xlsx")
+    _ex.write_raw_xlsx(xp, raw, "독서 기록")
+    ws = load_workbook(xp).active
+    assert ws["A1"].value == "학번" and ws["F2"].value == "첫 줄\n둘째 줄" and ws.max_row == 4
     ok(api.inbox_stage(bid, "refine"))
     # 정제: 학번·이름 미전송, 후보 3개 순환
     r0 = ok(api.inbox_view(bid))["rows"][0]

@@ -2841,9 +2841,10 @@
       .sort((a, b) => groupOf(a).order.localeCompare(groupOf(b).order, 'ko', { numeric: true }) || (b.active - a.active) || a.student_no.localeCompare(b.student_no));
   }
   function renderStudentList() {
-    const box = $('recList');
-    const keepTop = box.scrollTop; // 다시 그려도 보던 자리 그대로(최종안 수정·버튼마다 목록이 아래로 밀린다는 제보, v0.31)
-    box.innerHTML = '';
+    const out = $('recList');
+    const keepTop = out.scrollTop; // 다시 그려도 보던 자리 그대로(최종안 수정·버튼마다 목록이 아래로 밀린다는 제보, v0.31)
+    // 비우지 않고 조각에 쌓아 한 번에 바꿈: 비우는 순간 높이가 0이 되어 맨 아래에서 한 칸 밀리던 것(v1.1.9 제보)
+    const box = document.createDocumentFragment();
     const search = el('input', { type: 'text', class: 'search', placeholder: '이름·학번 찾기', value: R.search, oninput: debounce((e) => { R.search = e.target.value; renderStudentList(); }, 200) });
     const filter = el('select', { onchange: (e) => { R.filter = e.target.value; renderStudentList(); } }, [
       el('option', { value: '', text: '전체 상태' }),
@@ -2877,13 +2878,18 @@
     });
     function renderStu(parent, s) {
       const st = STATUS[s.status] || STATUS.none;
-      parent.appendChild(el('button', { type: 'button', class: 'stu' + (s.student_no === R.sno ? ' active' : '') + (s.active ? '' : ' inactive'), title: st.text, onclick: async () => { if (s.student_no !== R.sno && !(await leaveOk())) return; R.sno = s.student_no; R.selected.clear(); renderStudentList(); loadStudent(); } }, [
+      parent.appendChild(el('button', { type: 'button', class: 'stu' + (s.student_no === R.sno ? ' active' : '') + (s.active ? '' : ' inactive'), 'data-sno': s.student_no, title: st.text, onclick: async () => { if (s.student_no !== R.sno && !(await leaveOk())) return; R.sno = s.student_no; R.selected.clear(); markActiveStudent(); loadStudent(); } }, [
         stIco(st, st.cls), el('span', { class: 'no', text: s.student_no }), el('span', { class: 'nm', text: s.name, title: s.name }),
         el('span', { class: 'cnt', title: `확정 기록 ${s.confirmed || 0}건 / 전체 기록 ${s.records || 0}건`, text: (s.stale ? '! ' : '') + (s.records ? `${s.confirmed || 0}/${s.records}` : '') + (s.active ? '' : ' 비활성') }),
       ]));
     }
     if (!list.length) box.appendChild(el('p', { class: 'muted', text: '조건에 맞는 학생이 없습니다.' }));
-    box.scrollTop = keepTop;
+    out.replaceChildren(box);
+    out.scrollTop = keepTop;
+  }
+  // 학생을 고를 때는 목록을 다시 그리지 않고 고른 표시만 옮김(맨 아래에서 누르면 한 칸 밀리던 것, v1.1.9 제보)
+  function markActiveStudent() {
+    $('recList').querySelectorAll('.stu').forEach((b) => b.classList.toggle('active', b.dataset.sno === R.sno));
   }
   // 묶음 색: 반·수업 이름으로 정해 화면이 바뀌어도 같은 색
   // 원색 계열(진하게). 머리 칸은 이 색으로 채우고 흰 글자를 쓰므로 흰 글자가 잘 읽히는 진하기로 둔다
@@ -2913,7 +2919,7 @@
     if (!(await leaveOk())) return;
     R.sno = next.student_no;
     R.selected.clear();
-    renderStudentList();
+    markActiveStudent();
     loadStudent();
   }
   let studentReq = 0;
@@ -2929,6 +2935,7 @@
     R.viewCtx = ctx;
     R.target = r.target; // 1·2학기 합산 과목은 학생마다 목표가 다르다
     const st = R.students.find((s) => s.student_no === R.sno);
+    const before = st ? `${st.status}|${st.records}|${st.confirmed}` : '';
     const stInfo = STATUS[(r.final && r.final.closed) ? 'closed' : r.final ? 'final' : (r.records.length || r.results.length) ? 'progress' : 'none'];
     if (st) {
       st.status = (r.final && r.final.closed) ? 'closed' : r.final ? 'final' : (r.records.length || r.results.length) ? 'progress' : 'none';
@@ -2946,7 +2953,8 @@
     if (!keepScroll) setRecTab(['join', 'close'].includes(recNext()) ? 'final' : 'records');
     else setRecTab($('recMain').dataset.tab);
     if (keepScroll) { $('recRecords').scrollTop = scroll[0]; $('recFinal').scrollTop = scroll[1]; $('recMain').scrollTop = scroll[2]; }
-    renderStudentList();
+    // 목록은 상태·건수가 바뀐 때만 다시 그림(그대로면 고른 표시만)
+    if (!st || before !== `${st.status}|${st.records}|${st.confirmed}`) renderStudentList(); else markActiveStudent();
   }
   // 최종안 직접 수정: 쉬면 자동 저장, 학생·화면을 바꾸기 전에도 저장
   // 저장은 한 줄로 세워 차례대로 한다(늦게 끝난 저장이 새 글을 덮어쓰지 않게).
@@ -7638,9 +7646,18 @@
       el('button', { type: 'button', text: '명렬 등록·수정', onclick: () => { returnTo = { panel: 'inbox', bid: b.id }; rosterSel = b.group_id; showPanel('roster'); } }),
       b.source === 'scan' ? el('button', { type: 'button', text: '페이지 다시 묶기', onclick: async () => { if (!(await confirmBox('페이지 묶기로 돌아갑니다. OCR은 다시 하지 않지만 지금 매칭 결과는 새로 만들어집니다.', '돌아가기'))) return; if (await mutate('inbox_stage', b.id, 'import')) { SC.starts = null; loadBatch(); } } }) : null,
       el('button', { type: 'button', text: '다시 매칭', title: '확정·제외하지 않은 행을 명렬과 다시 맞춥니다', onclick: async () => { if (await mutate('inbox_rematch', b.id)) loadBatch(); } }),
+      saveRawBtn(b),
     ]));
+    // 고른 학생만 다음 단계로(v1.1.9 제보): 확정 행마다 체크. 기본은 모두 고름, 뺀 행은 [다음]에서 '이번에 안 보냄'으로 제외
+    if (!IB.mSkip || IB.mSkip.bid !== b.id) IB.mSkip = { bid: b.id, ids: new Set() };
+    const skip = IB.mSkip.ids;
+    const okRows = v.rows.filter((r) => r.state === 'confirmed');
+    [...skip].forEach((id) => { if (!okRows.some((r) => r.id === id)) skip.delete(id); });
+    const allBox = el('input', { type: 'checkbox', 'aria-label': '확정 행 모두 고르기', title: '확정 행 모두 고르기/빼기', checked: okRows.length > 0 && !skip.size, disabled: !okRows.length,
+      onchange: (e) => { skip.clear(); if (!e.target.checked) okRows.forEach((r) => skip.add(r.id)); renderBatch(); } });
+    allBox.indeterminate = skip.size > 0 && skip.size < okRows.length;
     const t = el('table', { class: 'tbl match-tbl' });
-    t.appendChild(el('tr', {}, ['순서', '원본 위치', '읽은 학번·이름', '연결할 학생', '상태', '내용', ''].map((h) => el('th', { text: h }))));
+    t.appendChild(el('tr', {}, [el('th', {}, [allBox]), ...['순서', '원본 위치', '읽은 학번·이름', '연결할 학생', '상태', '내용', ''].map((h) => el('th', { text: h }))]));
     const sortItems = [];
     v.rows.filter((r) => !IB.onlyPending || r.state === 'none' || r.state === 'suggested').forEach((r) => {
       const sel = el('select', { disabled: r.state === 'excluded' || b.structure === 'single', onchange: async (e) => { if (await mutate('inbox_set_student', r.id, e.target.value)) loadBatch(); } },
@@ -7650,8 +7667,11 @@
         r.dup ? el('div', { class: 'note', text: '같은 학생이 원본의 다른 줄에도 있음(중복 의심)' }) : null,
         r.state === 'suggested' ? el('button', { type: 'button', class: "small btn-confirm", text: '확정', onclick: async () => { if (await mutate('inbox_confirm_suggested', b.id, [r.id])) loadBatch(); } }) : null]);
       const holder = el('td', {});
-      const tr = el('tr', { class: r.state === 'excluded' ? 'row-excluded' : (r.state === 'none' || r.state === 'suggested') ? 'row-pending' : '' }, [
-        holder, el('td', { text: r.source_ref }), el('td', { text: `${r.ext_no || r.ext_cls || '-'} ${r.ext_name || ''}` }), el('td', {}, [sel]), stateTd,
+      const pickTd = el('td', {}, [r.state === 'confirmed'
+        ? el('input', { type: 'checkbox', checked: !skip.has(r.id), 'aria-label': `${r.ext_name || r.source_ref} 다음 단계로 보내기`, title: '고른 행만 다음 단계로 갑니다', onchange: (e) => { if (e.target.checked) skip.delete(r.id); else skip.add(r.id); renderBatch(); } })
+        : null]);
+      const tr = el('tr', { class: r.state === 'excluded' ? 'row-excluded' : (r.state === 'none' || r.state === 'suggested') ? 'row-pending' : skip.has(r.id) ? 'row-skip' : '' }, [
+        pickTd, holder, el('td', { text: r.source_ref }), el('td', { text: `${r.ext_no || r.ext_cls || '-'} ${r.ext_name || ''}` }), el('td', {}, [sel]), stateTd,
         el('td', {}, [el('div', { class: 'snip', text: b.source === 'scan' ? r.content : `[${r.label}${r.date ? ' ' + r.date : ''}] ${r.content}` }),
           r.pages ? el('button', { type: 'button', class: 'small', text: '원본 보기', onclick: () => showOriginal(b.id, r.pages.split(',')) }) : null]),
         el('td', {}, [r.state === 'excluded'
@@ -7670,7 +7690,15 @@
       el('button', { type: 'button', text: '← 가져오기 다시', onclick: async () => { if (!(await confirmBox('가져오기 단계로 돌아가면 지금 매칭 결과는 다시 만들어집니다.', '돌아가기'))) return; if (await mutate('inbox_stage', b.id, 'import')) { SC.starts = null; loadBatch(); } } }),
       el('span', { class: 'spacer' }),
       pending ? el('span', { class: 'danger-text', style: 'font-weight:700', text: `확인 필요 ${pending}건은 넘어가면 넣지 않습니다.` }) : null,
-      el('button', { type: 'button', class: 'primary', text: '다음: AI 정제(선택)', onclick: async () => {
+      skip.size ? el('span', { class: 'danger-text', style: 'font-weight:700', text: `고른 ${okRows.length - skip.size}건만 넘어갑니다.` }) : null,
+      el('button', { type: 'button', class: 'primary', disabled: okRows.length > 0 && skip.size === okRows.length, text: '다음: AI 정제(선택)', onclick: async () => {
+        if (skip.size) {
+          const names = okRows.filter((r) => skip.has(r.id)).map((r) => { const m = v.members.find((x) => x.student_no === r.student_no); return m ? m.name : r.ext_name || r.source_ref; });
+          const msg = `고른 ${okRows.length - skip.size}건만 다음 단계로 갑니다.\n고르지 않은 ${skip.size}건(${[...new Set(names)].slice(0, 8).join(', ')}${names.length > 8 ? ' 등' : ''})은 '제외(이번에 안 보냄)'로 이 묶음에 남습니다.\n매칭 단계로 돌아와 [제외 취소]하면 되살릴 수 있습니다.\n\n계속할까요?`;
+          if (!(await confirmBox(msg, '고른 것만 다음으로'))) return;
+          if (!(await mutate('inbox_exclude', [...skip], '이번에 안 보냄', true))) return;
+          skip.clear();
+        }
         if (pending) {
           const msg = `확인이 필요한 ${pending}건(추천 ${c.suggested}·찾지 못함 ${c.none})은 내용을 넣지 않습니다.\n이 행들은 '제외(매칭 미확인)'로 바뀌고, 매칭 단계로 돌아와 [제외 취소]하면 되살릴 수 있습니다.\n\n계속할까요?`;
           if (!(await confirmBox(msg, '넣지 않고 다음으로'))) return;
@@ -7850,7 +7878,12 @@
     sendBtn.addEventListener('click', () => doSend('block'));
     body.appendChild(el('div', { class: 'sheet-foot' }, [
       el('button', { type: 'button', text: '← 정제', onclick: async () => { if (await mutate('inbox_stage', b.id, 'refine')) loadBatch(); } }),
-      el('span', { class: 'spacer' }), sendBtn]));
+      saveRawBtn(b), el('span', { class: 'spacer' }), sendBtn]));
+  }
+  // 원문 저장(v1.1.9): 학생이 확정된 행의 정제 전 원문을 xlsx로(매칭 뒤라 학번·이름이 확정된 것만)
+  function saveRawBtn(b) {
+    return el('button', { type: 'button', text: '📄 원문 저장', title: '학생이 확정된 행의 정제 전 원문(OCR 글·붙여 넣은 글)을 학번·이름과 함께 엑셀 파일로 저장합니다. 앱 기록은 바뀌지 않습니다',
+      onclick: async () => { const r = await call('inbox_save_raw', b.id); if (r) toast(`${r.students}명 ${r.count}건의 원문을 저장했습니다.`); } });
   }
   // 보낸 묶음: 이 묶음으로 넣은 기록 전체(여러 학생)에 태그 붙이기·빼기(20초 되돌리기)
   async function sentTags(b) {
@@ -8189,7 +8222,7 @@
   }
   // 단 나누기(사용자 지정 2026-11-26): CLOVA 낱말 좌표로 2단을 찾아 왼쪽 단 → 오른쪽 단 순서로
   const OCR_COLS = [
-    ['auto', '자동 (추천)', '단 사이 세로 여백이 있는 쪽만 2단으로 나눠 읽습니다. 단 하나인 쪽은 그대로 둡니다.'],
+    ['auto', '자동 (추천)', '단 사이 세로 여백이 있는 쪽만 2단으로 나눠 읽습니다. 단 하나인 쪽과 원고지(칸마다 한 글자)는 그대로 둡니다.'],
     ['two', '2단으로 나누기', '모든 쪽을 가운데 여백 기준으로 왼쪽 단 → 오른쪽 단으로 읽습니다(여백이 흐릿해 자동으로 못 찾을 때).'],
     ['off', '나누지 않음', 'CLOVA가 정한 줄 그대로 읽습니다(예전 방식).'],
   ];
@@ -8472,7 +8505,7 @@
           const texts = r.cmp ? r.cmp.diffs.filter((d) => d.kind === 'text') : [];
           const dec = (r.review && r.review.d) || {};
           const pg = r.review && r.review.page;
-          const allOf = (side) => (r.cmp && r.cmp.big ? pg === side : !pg && texts.length > 0 && texts.every((d) => (dec[d.id] || {}).pick === side));
+          const allOf = (side) => (r.cmp && (r.cmp.big || r.grid) ? pg === side : !pg && texts.length > 0 && texts.every((d) => (dec[d.id] || {}).pick === side));
           const sideBtn = (eng, side, label) => el('button', { type: 'button', class: `ocr-eng-btn ocr-eng-${eng}` + (allOf(side) ? ' picked' : ''),
             text: allOf(side) ? `✓ ${label}` : label, disabled: !r.cmp,
             onclick: () => decide(side === 'ai' ? { all_ai: true } : { all_clova: true }) });
@@ -8482,7 +8515,7 @@
               sideBtn('clova', 'clova', 'CLOVA 선택'), sideBtn('qwen', 'ai', 'Qwen 선택'),
               r.review && r.review.s && Object.keys(r.review.s).length
                 ? el('button', { type: 'button', class: 'wiz-btn', text: '제안대로 고르기', title: 'AI 제안을 이 쪽 모든 차이에 고릅니다(차이마다 [이 제안 고르기]도 있음)', onclick: () => decide({ accept_suggest: true }) })
-                : r.cmp && r.cmp.big ? mergeCtl(r)
+                : r.cmp && (r.cmp.big || r.grid) ? mergeCtl(r)
                 : el('button', { type: 'button', class: 'wiz-btn', text: 'AI 제안', disabled: !(r.cmp && !r.cmp.big && texts.length), title: '차이 난 글자와 앞뒤 문맥만 글 AI에 보내 어느 쪽이 맞을지 제안을 받습니다', onclick: () => suggest(r) }),
               el('button', { type: 'button', class: pg === 'edit' ? 'primary' : '', text: pg === 'edit' ? '✓ 직접 입력함' : '직접 입력', onclick: () => editWhole(r) })]),
             pg === 'edit' ? el('div', { class: 'warn', style: 'margin-top:8px' }, [r.review.src === 'merge' ? '이 쪽은 AI 조합 글을 씁니다(왼쪽 최종 글에서 더 고칠 수 있음). ' : '이 쪽은 통째로 직접 고친 글을 씁니다(아래 차이 고르기는 쓰이지 않음). ',
@@ -8491,7 +8524,7 @@
         }
         if (qwenNeedsRetry(r)) right.appendChild(qwenFailBox(bid, r, (x) => { if (x.page === cur) draw(x); }));
         else if (!r.cmp) right.appendChild(el('p', { class: 'hint', text: '이 쪽은 비교할 두 결과가 없습니다.' }));
-        if (r.cmp && r.cmp.big) right.appendChild(bigPage(r));
+        if (r.cmp && (r.cmp.big || r.grid)) right.appendChild(bigPage(r)); // 원고지 쪽도 통째로 고르게(v1.1.9)
         else if (r.cmp) right.appendChild(diffList(r));
         if (r.figures.length) {
           right.appendChild(el('div', { class: 'wsection' }, [el('h3', { text: '그림 설명 (Qwen이 본 것 — 확인하세요)' }),
@@ -8575,7 +8608,9 @@
         const col = (label, text) => el('div', { class: `ocr-eng ocr-eng-${label === 'CLOVA' ? 'clova' : 'qwen'} ocr-big-col` }, [
           el('div', { class: 'ocr-eng-label', text: label }), el('div', { class: 'ocr-big-text', text: text || '(글자 없음)' })]);
         return el('div', {}, [
-          el('div', { class: 'warn', text: `두 결과가 크게 다릅니다(비슷한 정도 ${Math.round(r.cmp.ratio * 100)}%). 표·두 단·그림 속 글자가 많은 쪽에서 자주 생깁니다. 원본을 보고 한쪽을 통째로 고르거나 직접 고치세요.` }),
+          r.grid
+            ? el('div', { class: 'warn', text: '원고지(칸마다 한 글자)로 보여 Qwen 결과를 통째로 씁니다. CLOVA는 원고지 손글씨를 칸마다 띄어 읽고 잘 못 읽어서 섞으면 오히려 틀어집니다. 원본을 보고 다르면 [CLOVA 선택]이나 [직접 입력]을 쓰세요.' })
+            : el('div', { class: 'warn', text: `두 결과가 크게 다릅니다(비슷한 정도 ${Math.round(r.cmp.ratio * 100)}%). 표·두 단·그림 속 글자가 많은 쪽에서 자주 생깁니다. 원본을 보고 한쪽을 통째로 고르거나 직접 고치세요.` }),
           el('div', { class: 'ocr-eng-pair' }, [col('CLOVA', r.clova), col('Qwen', r.ai)]),
           mergeBox(r),
           pick ? el('span', { class: 'tag', style: 'margin-top:6px', text: pick === 'edit' && r.review.src === 'merge' ? '✓ AI 조합 글 선택됨' : { clova: '✓ CLOVA 인식 선택됨', ai: '✓ Qwen 인식 선택됨', edit: '직접 고침' }[pick] }) : el('p', { class: 'hint', text: '위 [CLOVA 선택]·[Qwen 선택]으로 한쪽을 통째로 고르거나, [두 결과 조합하기]로 두 글을 합친 글을 받아 쓰거나, [직접 입력]하세요. 고르지 않으면 CLOVA 글을 씁니다.' }),
@@ -8590,6 +8625,15 @@
       }
       async function merge(r) {
         const na = (r.clova || '').length, nb = (r.ai || '').length;
+        // 한쪽이 크게 틀렸을 쪽(원고지, 비슷한 정도 30% 미만)은 섞으면 오히려 틀어짐 — 통째로 고르기를 먼저 권함(v1.1.9 제보)
+        if (r.grid || (r.cmp && r.cmp.ratio < 0.3)) {
+          const why = r.grid ? '원고지(칸마다 한 글자)로 보이는 쪽입니다. CLOVA는 원고지 손글씨를 칸마다 띄어 읽고 잘 못 읽습니다.'
+            : `두 결과가 거의 다릅니다(비슷한 정도 ${Math.round(r.cmp.ratio * 100)}%).`;
+          const wait = modal(`<div class="ocr-sugg-note"><div class="ocr-sugg-title">조합하기 전에 확인하세요</div><p class="warn">${escHtml(why)} 한쪽이 크게 틀렸을 가능성이 높아, 둘을 섞으면 틀린 글자가 끼어들 수 있습니다.</p><p>원본을 보고 맞는 쪽을 통째로 고르기를 권합니다.</p><div class="map-row" style="gap:6px"><button type="button" class="ocr-eng-btn ocr-eng-qwen" id="mergeUseQwen">Qwen 선택</button><button type="button" class="ocr-eng-btn ocr-eng-clova" id="mergeUseClova">CLOVA 선택</button></div></div>`, true, true, '그래도 조합하기');
+          let picked = null;
+          [['mergeUseQwen', 'all_ai'], ['mergeUseClova', 'all_clova']].forEach(([id, k]) => { const btn = $(id); if (btn) btn.onclick = () => { picked = k; $('modalCancel').click(); }; });
+          if (!(await wait)) { if (picked) decide({ [picked]: true }); return; }
+        }
         const model = await mergeConfirm({ what: `이 쪽의 CLOVA 글(${na}자)과 Qwen 글(${nb}자)을 글 AI에 보냅니다.`, nIn: na + nb + 700, nOut: Math.max(na, nb) });
         if (model === null) return;
         // 일반 AI 변환과 같은 진행 상자(경과·[바로 중지]). 실패하면 상자에 이유를 보여 준다

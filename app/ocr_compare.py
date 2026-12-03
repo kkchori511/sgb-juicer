@@ -241,6 +241,20 @@ def _apply(text, reps):
     return out
 
 
+def is_grid(clova_page) -> bool:
+    """원고지로 본 쪽(ocr_layout.gridlike): CLOVA가 칸마다 띄어 읽고 손글씨를 잘 못 읽는다(실제 샘플, v1.1.9)."""
+    return bool(((clova_page or {}).get("layout") or {}).get("grid"))
+
+
+def effective_review(clova_page, review: dict | None) -> dict:
+    """원고지 쪽은 사람이 아직 아무것도 고르지 않았으면 Qwen 결과를 통째로 쓴다(CLOVA와 섞으면 오히려 망가짐, v1.1.9).
+    [CLOVA 선택]·차이 고르기·직접 고치기를 하면 그것을 따른다."""
+    review = review or {}
+    if is_grid(clova_page) and not review.get("page") and not review.get("d"):
+        return {**review, "page": "ai", "auto": "grid"}
+    return review
+
+
 def unreviewed(cmp: dict, review: dict | None) -> int:
     review = review or {}
     if review.get("page"):
@@ -271,7 +285,7 @@ def final_texts(sc: dict) -> list:
         if rv.get("page") == "edit":
             out.append(nfc(rv.get("text") or "").strip())
         elif cp_ok and ap_ok:
-            out.append(resolve(compare(cp, ap, mask), rv, figs, ap))
+            out.append(resolve(compare(cp, ap, mask), effective_review(cp, rv), figs, ap))
         elif cp_ok:
             out.append(ocr.page_text(cp))
         elif ap_ok:  # CLOVA가 이 쪽을 못 읽었으면 정상인 Qwen 글(M1)
@@ -389,13 +403,16 @@ MERGE_SYSTEM = (
     "- 같은 내용을 두 번 넣지 말고, 줄 순서는 학습지의 위에서 아래 순서를 따르세요.\n"
     "- ○는 지운 이름·학번입니다. ○는 고치지 말고 개수까지 그대로 두세요.\n"
     "- 그림 설명([그림: …])은 넣지 마세요.\n"
+    "- 한쪽 결과에 깨진 글자(€, 〃, ◯ 같은 기호), 한 글자씩 띄엄띄엄 끊긴 글, 말이 안 되는 조각이 많으면 그 결과는 믿지 마세요. "
+    "그때는 다른 쪽 글을 그대로 바탕으로 하고, 믿지 않는 쪽은 바탕 글에서 빠진 글자를 채울 때만 참고합니다.\n"
     "출력은 JSON 하나만: {\"text\": \"합친 글(줄바꿈은 \\n)\"}"
 )
 
 
-def merge_user(a: str, b: str) -> str:
-    """보낼 글: 신원을 지운 두 쪽 전체 글(CLOVA·Qwen)."""
-    return f"[CLOVA]\n{a}\n\n[Qwen]\n{b}"
+def merge_user(a: str, b: str, grid: bool = False) -> str:
+    """보낼 글: 신원을 지운 두 쪽 전체 글(CLOVA·Qwen). grid: 원고지 쪽이면 CLOVA를 믿지 말라고 알림(v1.1.9)."""
+    note = "[참고] 원고지(칸마다 한 글자)에 쓴 쪽이라 CLOVA가 칸마다 띄어 읽고 잘못 읽은 글자가 많습니다. Qwen 글을 바탕으로 하세요.\n\n" if grid else ""
+    return f"{note}[CLOVA]\n{a}\n\n[Qwen]\n{b}"
 
 
 def restore_ids(merged: str, sources) -> tuple[str, int]:

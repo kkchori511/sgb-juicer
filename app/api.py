@@ -3233,13 +3233,13 @@ class Api:
         ib = self._ib()
         ib._scan_review_editable(bid)  # 매칭으로 넘어간 묶음이면 AI에 보내기 전에 멈춤
         r = ib.scan_compare(bid, page)
-        if not r.get("cmp") or not r["cmp"]["big"]:
+        if not r.get("cmp") or not (r["cmp"]["big"] or r.get("grid")):
             raise db.DbError("두 결과 조합하기는 두 결과가 크게 다른 쪽(통째로 검토)에서만 씁니다.")
         from . import ocr_compare
         full = ib.scan_page_compare(bid, page)
         scrub = ib.scan_scrubber(bid, full)
         a_s, b_s = scrub(full["a"]), scrub(full["b"])
-        user = ocr_compare.merge_user(a_s, b_s)
+        user = ocr_compare.merge_user(a_s, b_s, bool(r.get("grid")))
         text, cost = self._call_ai(cfg["openrouter_key"].strip(), mid, ocr_compare.MERGE_SYSTEM, user, cfg["privacy_block"], extra=False)
         merged = ocr_compare.nfc(str((openrouter.parse_json_object(text) or {}).get("text") or "")).strip()[:20000]
         if not merged:
@@ -3367,6 +3367,25 @@ class Api:
     @safe
     def inbox_view(self, bid):
         return self._ib().view(bid)
+
+    @safe
+    def inbox_save_raw(self, bid):
+        """학생이 확정된 행의 정제 전 원문을 xlsx로 저장(v1.1.9). 앱 기록은 건드리지 않음."""
+        b, rows = self._ib().raw_rows(bid)
+        if not rows:
+            raise db.DbError("학생이 확정된 행이 없습니다. 매칭에서 학생을 확정한 뒤 저장해 주세요.")
+        name = re.sub(r'[\\/:*?"<>|]', "_", f"원문_{b.get('title') or '자료'}_{time.strftime('%Y%m%d')}.xlsx").replace(" ", "_")
+        res = self._window.create_file_dialog(webview.SAVE_DIALOG, save_filename=name, file_types=("Excel 파일 (*.xlsx)",))
+        if not res:
+            return {"ok": False, "cancelled": True}
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            export.write_raw_xlsx(path, rows, b.get("title") or "원문")
+        except PermissionError:
+            raise db.DbError("저장하지 못했습니다. 같은 파일이 Excel에서 열려 있으면 닫고 다시 시도해 주세요.")
+        return {"path": path, "count": len(rows), "students": len({r["student_no"] for r in rows})}
 
     @safe
     def inbox_set_student(self, row_id, sno):

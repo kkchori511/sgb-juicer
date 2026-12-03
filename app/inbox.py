@@ -317,6 +317,9 @@ def match_one(ext_no, ext_name, members):
     return None, "none", "명렬에서 찾지 못함"
 
 
+SKIP_REASON = "이번에 안 보냄"  # 매칭 단계에서 고르지 않아 뺀 행(되살리면 확정으로, v1.1.9)
+
+
 class Inbox:
     def __init__(self, d: YearDb):
         self.d = d
@@ -748,13 +751,13 @@ class Inbox:
             raise DbError("없는 쪽입니다.")
         cp = (sc.get("clova") or [None] * (p + 1))[p] if sc.get("clova") else None
         ap = ((sc.get("ai") or {}).get("pages") or [None] * (p + 1))[p] if (sc.get("ai") or {}).get("pages") else None
-        rv = (sc.get("review") or {}).get(str(p)) or {}
+        rv = ocr_compare.effective_review(cp, (sc.get("review") or {}).get(str(p)) or {}) if ap and not ap.get("error") else (sc.get("review") or {}).get(str(p)) or {}
         out = {"page": p, "mode": sc.get("mode") or "clova", "review": rv, "figs": rv.get("figs", True),
                "clova": ocr.page_text(cp) if cp else None, "ai_error": (ap or {}).get("error") if ap else None,
                "ai": ocr_vision.page_text(ap, False) if ap and not ap.get("error") else None,
                "figures": (ap or {}).get("figures") or [], "final": (sc.get("ocr") or [""] * (p + 1))[p] if sc.get("ocr") else "",
                "cmp": None, "w": (cp or {}).get("w") or 0, "h": (cp or {}).get("h") or 0, "unreviewed": 0,
-               "edited": rv.get("page") == "edit", "layout": (cp or {}).get("layout") or None}
+               "edited": rv.get("page") == "edit", "layout": (cp or {}).get("layout") or None, "grid": ocr_compare.is_grid(cp)}
         if cp and ap and not ap.get("error") and not cp.get("fail"):
             cmp = ocr_compare.compare(cp, ap, (sc.get("ai") or {}).get("mask") or 0)
             out["cmp"] = {k: cmp[k] for k in ("ratio", "big", "diffs")}
@@ -792,8 +795,9 @@ class Inbox:
                     rv["text"] = str(data.get("text") or "")[:20000]
         for flag, side in (("all_ai", "ai"), ("all_clova", "clova")):
             if data.get(flag):  # [Qwen 선택]/[CLOVA 선택]: 이 쪽 모든 차이를 그쪽으로(검토 끝). 크게 다른 쪽은 통째로
-                cmpd = self.scan_compare(bid, page).get("cmp") or {}
-                if cmpd.get("big"):
+                cur = self.scan_compare(bid, page)
+                cmpd = cur.get("cmp") or {}
+                if cmpd.get("big") or cur.get("grid"):  # 원고지 쪽도 통째로(v1.1.9)
                     rv["page"] = side
                 else:
                     rv.pop("page", None) if rv.get("page") in ("clova", "ai") else None
@@ -879,7 +883,7 @@ class Inbox:
             return []
         out = []
         for p, (cp, ap) in enumerate(zip(sc["clova"], sc["ai"]["pages"])):
-            rv = (sc.get("review") or {}).get(str(p)) or {}
+            rv = ocr_compare.effective_review(cp, (sc.get("review") or {}).get(str(p)) or {})
             if cp and ap and not ap.get("error") and not cp.get("fail"):
                 cmp = ocr_compare.compare(cp, ap, sc["ai"].get("mask") or 0)
                 one = {"left": ocr_compare.unreviewed(cmp, rv), "total": sum(1 for d in cmp["diffs"] if d["kind"] == "text"), "big": cmp["big"]}
@@ -986,6 +990,14 @@ class Inbox:
         counts = {s: sum(1 for r in rows if r["state"] == s) for s in ("confirmed", "suggested", "none", "excluded", "sent")}
         return {"batch": b, "rows": rows, "members": [m for m in members if m["active"]], "counts": counts}
 
+    def raw_rows(self, bid):
+        """원문 저장용(v1.1.9): 학생이 확정된 행(보낸 행 포함)의 정제 전 원문. 학번 순."""
+        v = self.view(bid)
+        rows = [r for r in v["rows"] if r["state"] in ("confirmed", "sent") and r["student_no"]]
+        rows.sort(key=lambda r: (r["student_no"], r["ord"]))
+        return v["batch"], [{"student_no": r["student_no"], "name": r["matched_name"], "source_ref": r["source_ref"] or "",
+                             "label": r["label"] or "", "date": r["date"] or "", "content": r["content"] or ""} for r in rows]
+
     def set_student(self, row_id, sno):
         r, b = self._rows_editable(row_id)
         if sno:
@@ -1025,6 +1037,8 @@ class Inbox:
                     raise DbError("이미 보낸 행은 제외할 수 없습니다.")
                 if on:
                     c.execute("UPDATE inbox_rows SET state='excluded', exclude_reason=? WHERE id=?", (reason, rid))
+                elif r["exclude_reason"] == SKIP_REASON and r["student_no"]:  # 확정했다가 이번에만 뺀 행은 확정으로 되살림(v1.1.9)
+                    c.execute("UPDATE inbox_rows SET state='confirmed', exclude_reason='' WHERE id=?", (rid,))
                 else:
                     c.execute("UPDATE inbox_rows SET state=CASE WHEN student_no IS NULL THEN 'none' ELSE 'suggested' END, exclude_reason='' WHERE id=?", (rid,))
             self._touch(c, first["batch_id"])

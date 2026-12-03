@@ -2513,3 +2513,5 @@ textarea.ocr-final-edit { width: 100%; box-sizing: border-box; min-height: 260px
 [data-theme="dark"] .drop-box .drop-ov-text { color: #8db8f2; }
 /* 설정 › 화면: 화면 모드 상자 2개 */
 .theme-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 640px; }
+
+tr.row-skip td { opacity: .55; }

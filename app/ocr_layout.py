@@ -150,6 +150,16 @@ def _gutter(rects, forced):
     return gx
 
 
+def gridlike(words) -> bool:
+    """원고지처럼 칸마다 한 글자씩 쓴 쪽인지: 한 글자 낱말이 많으면(보통 글은 10~20%) 그렇게 본다.
+    이런 쪽은 빈 칸이 세로로 이어진 곳을 단 사이로 잘못 보기 쉬워 자동에서는 나누지 않는다(실제 샘플 '최대 난제' 61%, v1.1.9)."""
+    ts = [str(w[0]).replace(" ", "") for w in words or [] if str(w[0]).strip()]
+    return len(ts) >= 20 and sum(1 for t in ts if len(t) == 1) >= len(ts) * GRID_SINGLE
+
+
+GRID_SINGLE = 0.4  # 한 글자 낱말이 이 비율 이상이면 원고지로 본다
+
+
 def _side(r, gx):
     """낱말이 경계의 어느 쪽인지: 'L' / 'R' / 'S'(경계를 걸침)."""
     if r["x1"] <= gx:
@@ -180,7 +190,9 @@ def arrange(page: dict, mode: str = "auto", side: str = "both") -> dict:
         return out
     sk = skew(words)
     lay = {"cols": 1, "deg": sk["deg"], "warn": sk["warn"], "measured": sk["measured"]}
-    if mode == "off":
+    if mode == "auto" and side == "both" and gridlike(words):
+        lay["grid"] = True
+    if mode == "off" or lay.get("grid"):
         out["lines"], out["layout"] = raw, lay
         return out
     rects = _rects(words, page.get("w"), page.get("h"), sk["deg"])

@@ -85,9 +85,23 @@ def test_single_column_untouched():
     assert [x for x in texts(L.arrange(p, "two"))] == [f"긴줄{i}" for i in range(10)]
 
 
+def test_grid_paper_not_split():
+    """원고지(칸마다 한 글자): 빈 칸이 세로로 이어져도 자동은 나누지 않음(실제 샘플 '최대 난제', v1.1.9)."""
+    ws = []
+    for i in range(8):  # 칸마다 한 글자, 가운데 칸(6·7번째)은 비워 세로 여백이 생기게
+        ws += [word("가", 60 + k * 60, 100 + i * 50, 100 + k * 60, 130 + i * 50) for k in range(20) if k not in (9, 10)]
+    p = {"lines": [{"text": "원래", "box": None}], "w": W, "h": H, "fail": "", "words": ws}
+    assert L.gridlike(ws)
+    a = L.arrange(p, "auto")
+    assert a["layout"]["cols"] == 1 and a["layout"].get("grid") and texts(a) == ["원래"]
+    assert L.arrange(p, "two")["layout"]["cols"] == 2  # 사용자가 2단을 고르면 그대로 나눔
+    assert not L.gridlike(page()["words"])  # 보통 2단 글은 원고지가 아님
+
+
 if __name__ == "__main__":
     test_two_columns()
     test_header_and_middle_span()
     test_skew_fix_and_warn()
     test_single_column_untouched()
+    test_grid_paper_not_split()
     print("LAYOUT OK")

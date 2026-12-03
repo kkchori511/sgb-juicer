@@ -131,3 +131,22 @@ def write_clipboard(text: str):
             raise OSError("클립보드에 쓰지 못했습니다.")
     finally:
         user32.CloseClipboard()
+
+
+def write_raw_xlsx(path: str, rows: list[dict], title: str):
+    """Inbox 원문 저장(v1.1.9): 학생별 정제 전 원문(OCR 최종 글·붙여 넣은 글) 그대로."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = _sheet_name(title or "원문")
+    ws.append(["학번", "이름", "원본 위치", "제목", "날짜", "원문"])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill("solid", fgColor="EEEEEE")
+    for r in rows:
+        ws.append([r["student_no"], r["name"], r["source_ref"], r["label"], r["date"], r["content"]])
+    for row in ws.iter_rows(min_row=2):
+        row[5].alignment = Alignment(wrap_text=True, vertical="top")
+    for col, w in zip("ABCDEF", (10, 10, 12, 16, 12, 90)):
+        ws.column_dimensions[col].width = w
+    ws.freeze_panes = "A2"
+    wb.save(path)

@@ -230,6 +230,18 @@ def _demo_scan(api, hr, year):
             ib.scan_set(bs, os.path.join(sdir, fn), fn)
             ib.scan_set_mode(bs, "clova", 1)
             ib.scan_store(bs, "clova", pages=[ocr.image_lines(im) for im in imgs])
+        # 원고지 샘플(v1.1.9): pages_<PDF 이름>.json(CLOVA 결과를 쪽으로 정리한 것)이 있으면 하이브리드로, Qwen은 시험용 글
+        for fn in sorted(os.listdir(sdir)):
+            pj = os.path.join(sdir, f"pages_{fn}.json")
+            if not fn.lower().endswith(".pdf") or not os.path.exists(pj):
+                continue
+            pages = json.load(open(pj, encoding="utf-8"))
+            bs = ok(api.inbox_create(f"원고지 샘플: {fn}", hr, "career"), "Inbox")["id"]
+            ib.scan_set(bs, os.path.join(sdir, fn), fn)
+            ib.scan_set_mode(bs, "hybrid", 1, 0.0, "qwen/qwen3-vl-235b-a22b-instruct")
+            ib.scan_store(bs, "clova", pages=pages)
+            for p in range(len(pages)):
+                ib.scan_store(bs, "ai", ai_page=(p, {"lines": [{"text": "(시험용 Qwen 결과) 원고지 손글씨를 Qwen이 읽은 글이 여기에 옵니다.", "unreadable": False}], "figures": [], "cost": 0.0015, "provider": "(시험용)", "model": "qwen/qwen3-vl-235b-a22b-instruct"}))
     # 아직 읽지 않은 스캔 PDF 묶음: 파일 창 없이 '읽는 방식' 화면과 [OCR 시작](가짜 응답)을 볼 수 있게
     b2 = ok(api.inbox_create("스캔 PDF(읽기 전 예시)", hr, "career"), "Inbox")["id"]
     ib.scan_set(b2, os.path.join(_FX, "dummy.pdf"), "스캔_더미학습지_2쪽.pdf")
