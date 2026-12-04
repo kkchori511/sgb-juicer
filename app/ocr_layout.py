@@ -109,16 +109,12 @@ def _line(items):
                     max(it["box"][2] for it in items), max(it["box"][3] for it in items)]}
 
 
-def _gutter(rects, forced):
-    """단 사이 여백의 x(보정 좌표). 없으면 None."""
-    if len(rects) < 6:
-        return None
-    X0, X1 = min(r["x0"] for r in rects), max(r["x1"] for r in rects)
-    span = X1 - X0
-    if span <= 0:
-        return None
-    lo, hi = X0 + span * 0.3, X0 + span * 0.7
-    step = max(span / 400, 1.0)
+MANUAL_LO, MANUAL_HI = 0.2, 0.8  # 직접 옮기는 경계의 범위 = 그림 AI에 한쪽 단만 잘라 보낼 때의 범위(cut_frac)
+FORCED_LO, FORCED_HI = 0.45, 0.55  # 직접 2단(한쪽만 읽기 포함)일 때 경계를 찾는 범위: 종이 폭의 45~55%(사용자 지정 2026-12-04)
+
+
+def _scan(rects, lo, hi, step):
+    """lo~hi를 step 간격으로 훑어, 낱말이 가장 덜 가로지르는 x들(가장 긴 연속 띠)과 그 값."""
     bins = []
     x = lo
     while x <= hi:
@@ -126,7 +122,7 @@ def _gutter(rects, forced):
         bins.append((x, sum(r["y1"] - r["y0"] for r in rects if r["x0"] < x < r["x1"])))
         x += step
     if not bins:
-        return None
+        return None, None
     low = min(c for _, c in bins)
     best, run = None, []
     for xb, c in bins + [(None, None)]:
@@ -136,14 +132,40 @@ def _gutter(rects, forced):
         if run and (best is None or len(run) > len(best)):
             best = run
         run = []
-    gx = (best[0] + best[-1]) / 2 if best else (X0 + X1) / 2
+    return best, low
+
+
+def _gutter(rects, forced, page_w=0):
+    """단 사이 여백의 x(보정 좌표). 없으면 None.
+    forced(직접 2단·한쪽만 읽기): 실제 학습지는 거의 다 정가운데가 단 경계라, 종이 폭의 45~55%에서만 찾고
+    뚜렷한 여백이 없으면 종이 가운데(50%)로 나눈다(사용자 지정 2026-12-04: 30~70%에서 찾다 한쪽으로 쏠리던 문제)."""
+    if len(rects) < 6:
+        return (page_w / 2 if page_w else None) if forced else None
+    X0, X1 = min(r["x0"] for r in rects), max(r["x1"] for r in rects)
+    span = X1 - X0
+    if span <= 0:
+        return (page_w / 2 if page_w else None) if forced else None
+    total_h = sum(r["y1"] - r["y0"] for r in rects)
     if forced:
-        return gx
+        base, width_ = (0.0, float(page_w)) if page_w else (X0, span)
+        mid = base + width_ / 2
+        step = max(width_ / 400, 1.0)
+        best, low = _scan(rects, base + width_ * FORCED_LO, base + width_ * FORCED_HI, step)
+        if not best:
+            return mid
+        width = best[-1] - best[0] + step
+        if width < span * 0.004 or low > total_h * 0.12:  # 뚜렷한 여백이 없으면 가운데
+            return mid
+        return (best[0] + best[-1]) / 2
+    step = max(span / 400, 1.0)
+    best, low = _scan(rects, X0 + span * 0.3, X0 + span * 0.7, step)
+    if not best:
+        return None
+    gx = (best[0] + best[-1]) / 2
     # 자동: 양쪽에 글이 있고(한쪽은 지문, 한쪽은 짧은 답일 수 있어 적어도 됨), 여백 띠가 있고, 여백을 가로지르는 줄이 적을 때만 2단
-    width = (best[-1] - best[0] + step) if best else 0
+    width = best[-1] - best[0] + step
     left = sum(1 for r in rects if (r["x0"] + r["x1"]) / 2 < gx)
     right = len(rects) - left
-    total_h = sum(r["y1"] - r["y0"] for r in rects)
     # 여백 폭: 지문이 표 칸 끝까지 차 있으면 아주 좁다(실제 샘플 약 10px/1430px) — 1단 글은 위 '가로지르는 높이'에서 걸러진다
     if width < span * 0.004 or min(left, right) < max(5, len(rects) * 0.05) or low > total_h * 0.12:
         return None
@@ -160,12 +182,17 @@ def gridlike(words) -> bool:
 GRID_SINGLE = 0.4  # 한 글자 낱말이 이 비율 이상이면 원고지로 본다
 
 
-def _side(r, gx):
-    """낱말이 경계의 어느 쪽인지: 'L' / 'R' / 'S'(경계를 걸침)."""
+def _side(r, gx, manual=False):
+    """낱말이 경계의 어느 쪽인지: 'L' / 'R' / 'S'(경계를 걸침).
+    manual(직접 옮긴 경계): 조금만 걸친 낱말(한쪽이 너비의 25% 미만)은 가운데 기준으로 한쪽에 넣는다(사용자 지정 2026-12-04)."""
     if r["x1"] <= gx:
         return "L"
     if r["x0"] >= gx:
         return "R"
+    if manual:
+        w = max(r["x1"] - r["x0"], 1)
+        if min(gx - r["x0"], r["x1"] - gx) < w * 0.25:
+            return "L" if (r["x0"] + r["x1"]) / 2 < gx else "R"
     # 경계(가로지르는 글이 가장 적은 곳)를 걸친 낱말: 제목처럼 두 쪽에 이어진 줄로 보고 그 줄을 통째로 제자리에
     # (실제 샘플: 제목 '작은'이 경계를 살짝 걸쳐 반쪽만 오른쪽으로 가던 것)
     return "S"
@@ -190,17 +217,27 @@ def arrange(page: dict, mode: str = "auto", side: str = "both") -> dict:
         return out
     sk = skew(words)
     lay = {"cols": 1, "deg": sk["deg"], "warn": sk["warn"], "measured": sk["measured"]}
-    if mode == "auto" and side == "both" and gridlike(words):
+    manual = page.get("gx_manual")  # 사용자가 원본 보기에서 옮긴 경계(그림 너비 비율, 사용자 지정 2026-12-04)
+    manual = float(manual) if isinstance(manual, (int, float)) and MANUAL_LO <= manual <= MANUAL_HI and page.get("w") else None
+    # 원고지 판단은 '자동'과 '나누지 않음'(기본)에서: 나누지 않아도 원고지 쪽은 그림 AI 글을 기본으로 고르게(Codex 검토 4)
+    if mode in ("auto", "off") and side == "both" and manual is None and gridlike(words):
         lay["grid"] = True
     if mode == "off" or lay.get("grid"):
         out["lines"], out["layout"] = raw, lay
         return out
     rects = _rects(words, page.get("w"), page.get("h"), sk["deg"])
-    gx = _gutter(rects, mode == "two" or side != "both")
+    if manual is not None:  # 직접 옮긴 경계: 찾지 않고 원본 그림의 곧은 세로선 하나로 — 점선·글 나누기·그림 AI 자르기가 같은 선(Codex 검토 2)
+        gx = manual * page["w"]
+        lay["manual"] = True
+    else:
+        gx = _gutter(rects, mode == "two" or side != "both", page.get("w") or 0)
     if gx is None:
         out["lines"], out["layout"] = raw, lay
         return out
-    sides = {r["i"]: _side(r, gx) for r in rects}
+    if manual is not None:  # 원래 좌표(기울기 보정 전)로 어느 쪽인지 정한다
+        sides = {r["i"]: _side({"x0": r["box"][0], "x1": r["box"][2]}, gx, True) for r in rects}
+    else:
+        sides = {r["i"]: _side(r, gx) for r in rects}
     rows = _rows(rects)
     keep = {"both": ("L", "R"), "right": ("R",), "left": ("L",)}[side]
     drop = {"right": "L", "left": "R"}.get(side)
@@ -232,7 +269,10 @@ def arrange(page: dict, mode: str = "auto", side: str = "both") -> dict:
     flush()
     cx, cy = (page.get("w") or 0) / 2, (page.get("h") or 0) / 2
     # 원본 보기에 그릴 단 경계선(원래 좌표, 위·아래 끝점)과 그림 위·아래 끝에서의 x(자르기·회색 덮기용)
-    (ax, ay), (bx, by) = (_rot(gx, min(ys), cx, cy, -sk["deg"]), _rot(gx, max(ys), cx, cy, -sk["deg"]))
+    if manual is not None:
+        (ax, ay), (bx, by) = (gx, min(r["box"][1] for r in rects)), (gx, max(r["box"][3] for r in rects))
+    else:
+        (ax, ay), (bx, by) = (_rot(gx, min(ys), cx, cy, -sk["deg"]), _rot(gx, max(ys), cx, cy, -sk["deg"]))
     h = page.get("h") or 0
     at = (lambda y: ax + (bx - ax) * (y - ay) / (by - ay)) if by != ay else (lambda y: ax)
     lay.update(cols=2, side=side, line=[round(ax, 1), round(ay, 1), round(bx, 1), round(by, 1)], cut=[round(at(0), 1), round(at(h), 1)])

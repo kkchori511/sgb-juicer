@@ -8281,9 +8281,9 @@
       if (noKey) modeBox.appendChild(el('p', { class: 'warn' }, ['CLOVA OCR 키와 OpenRouter API 키가 모두 없어 읽을 수 없습니다. 키를 넣은 뒤 다시 여세요. ',
         el('button', { type: 'button', class: 'small', text: '설정으로 가기', onclick: () => { showPanel('settings'); showSettingsTab('conn'); $('clovaGuide').open = true; $('clovaGuide').scrollIntoView(); } })]));
       else if (!ready.clova || !ready.openrouter) modeBox.appendChild(el('p', { class: 'hint', text: '키는 설정 › 연결·모델에서 넣습니다.' }));
-      if (SC.colsBid !== b.id) { SC.colsBid = b.id; SC.cols = sc.cols || 'auto'; SC.side = sc.side || 'both'; }
+      if (SC.colsBid !== b.id) { SC.colsBid = b.id; SC.cols = sc.cols || 'off'; SC.side = sc.side || 'both'; }
       // 단 나누기·읽을 단: 한 상자에 두 묶음, 읽는 방식처럼 상자 버튼으로 고름(사용자 지정 2026-11-26)
-      const SHORT_COLS = { auto: '여백이 있는 쪽만 2단으로', two: '모든 쪽을 가운데 기준으로', off: '예전처럼 나누지 않음' };
+      const SHORT_COLS = { auto: '여백이 있는 쪽만 2단으로', two: '모든 쪽을 가운데 기준으로', off: '줄 그대로 읽음' };
       const SHORT_SIDES = { both: '두 단 모두 읽음', right: '왼쪽 단(지문 등) 빼기', left: '오른쪽 단 빼기' };
       const pickGrid = (name, list, short, cur, set) => el('div', { class: 'ocr-modes ocr-modes-sm' }, list.map(([k, t, d]) => el('label', { class: 'ocr-mode ocr-mode-sm', title: d }, [
         el('input', { type: 'radio', name, value: k, checked: cur === k, onchange: () => set(k) }),
@@ -8412,17 +8412,17 @@
           if (!(await mutate('save_config', { ocr_ai_consent: true }))) return;
           ready.consent = true;
         }
-        runOcr(b, Math.max(1, +per.value || 1), SC.engines.slice(), { mask, cols: SC.cols || 'auto', side: SC.side || 'both', models: { ...(SC.vmodels || {}) } });
+        runOcr(b, Math.max(1, +per.value || 1), SC.engines.slice(), { mask, cols: SC.cols || 'off', side: SC.side || 'both', models: { ...(SC.vmodels || {}) } });
       });
     })();
   }
   // 단 나누기(사용자 지정 2026-11-26): CLOVA 낱말 좌표로 2단을 찾아 왼쪽 단 → 오른쪽 단 순서로
   const OCR_COLS = [
-    ['auto', '자동 (추천)', '단 사이 세로 여백이 있는 쪽만 2단으로 나눠 읽습니다. 단 하나인 쪽과 원고지(칸마다 한 글자)는 그대로 둡니다.'],
-    ['two', '2단으로 나누기', '모든 쪽을 가운데 여백 기준으로 왼쪽 단 → 오른쪽 단으로 읽습니다(여백이 흐릿해 자동으로 못 찾을 때).'],
-    ['off', '나누지 않음', 'CLOVA가 정한 줄 그대로 읽습니다(예전 방식).'],
+    ['off', '나누지 않음', 'CLOVA가 정한 줄 그대로 읽습니다(기본).'],
+    ['auto', '자동', '단 사이 세로 여백이 있는 쪽만 2단으로 나눠 읽습니다. 단 하나인 쪽과 원고지(칸마다 한 글자)는 그대로 둡니다.'],
+    ['two', '2단으로 나누기', '모든 쪽을 종이 가운데(45~55%)의 여백 기준으로 왼쪽 단 → 오른쪽 단으로 읽습니다. 여백을 못 찾으면 정가운데로 나눕니다.'],
   ];
-  const colsLabel = (c) => (OCR_COLS.find((x) => x[0] === c) || OCR_COLS[0])[1].replace(' (추천)', '');
+  const colsLabel = (c) => (OCR_COLS.find((x) => x[0] === c) || OCR_COLS[0])[1];
   // 읽을 단(사용자 지정 2026-11-26): 한쪽이 지문(읽기 자료)이면 그 단을 빼고 읽는다 — AI가 지문을 학생 활동으로 쓰지 않게
   const OCR_SIDES = [
     ['both', '둘 다', '두 단을 모두 읽습니다.'],
@@ -8456,6 +8456,49 @@
       img.src = c.toDataURL('image/png');
     };
     if (img.complete && img.naturalWidth) go(); else img.addEventListener('load', go, { once: true });
+  }
+  // 단 경계 옮기기(사용자 지정 2026-12-04): 원본 위 빨간 점선을 끌거나 막대로 옮겨 이 쪽만 다시 나눈다(CLOVA는 다시 부르지 않음)
+  function gutterBtn(bid, r, onDone) {
+    if (!r || !r.words || !r.w || (r.cols === 'off' && (r.side || 'both') === 'both')) return '';
+    return el('button', { type: 'button', class: 'small', text: r.gx_manual != null ? '단 경계 옮기기 (직접 정함)' : '단 경계 옮기기',
+      title: '빨간 점선이 단 사이에 있지 않으면 끌어서 옮깁니다. 이 쪽만 다시 나눕니다(CLOVA는 다시 부르지 않음)', onclick: () => moveGutter(bid, r, onDone) });
+  }
+  async function moveGutter(bid, r, onDone) {
+    const lay = r.layout || {};
+    let f = r.gx_manual != null ? +r.gx_manual : lay.cut && r.w ? (lay.cut[0] + lay.cut[1]) / 2 / r.w : 0.5;
+    f = Math.min(0.8, Math.max(0.2, f));
+    const oneSide = (r.side || 'both') !== 'both';
+    const aiRead = (r.engines || []).filter((e) => e !== 'clova' && r.texts && r.texts[e] != null);
+    const p = modal(`<div class="ocr-sugg-title">${r.page + 1}쪽 단 경계 옮기기</div>
+      <p class="hint">그림을 누르거나 끌어서 빨간 점선을 단 사이 여백에 맞추세요(그림 너비의 20~80% 안). 아래 막대로 조금씩 옮길 수도 있습니다. 직접 정한 경계는 곧은 세로선으로 나눕니다.</p>
+      <div id="gutterWrap" style="position:relative;max-height:62vh;overflow:auto;cursor:col-resize;user-select:none"></div>
+      <div class="map-row" style="gap:8px;margin-top:8px"><input id="gutterRange" type="range" min="20" max="80" step="0.1" style="flex:1"><span id="gutterPct" class="muted"></span></div>
+      ${oneSide && aiRead.length ? `<p class="warn">${sideLabel(r.side)} 읽는 중이라 경계를 옮기면 이 쪽의 ${aiRead.map((e) => escHtml((r.labels || {})[e] || e)).join('·')} 결과가 지워집니다. 옮긴 뒤 [남은 쪽 읽기]로 이 쪽만 다시 읽어 주세요(약 1~3원).</p>` : ''}
+      ${r.gx_manual != null ? '<p><button type="button" class="small" id="gutterReset">자동으로 되돌리기</button></p>' : ''}`, true, true, '이 경계로 나누기');
+    const wrap = $('gutterWrap'), range = $('gutterRange'), pct = $('gutterPct');
+    const img = el('img', { alt: `${r.page + 1}쪽`, draggable: false, style: 'width:100%;display:block;border:1px solid var(--border);border-radius:8px;background:#fff' });
+    const bar = el('div', { style: 'position:absolute;top:0;bottom:0;width:0;border-left:3px dashed rgba(220,38,38,.9);pointer-events:none' });
+    wrap.append(el('div', { style: 'position:relative' }, [img, bar])); // 점선은 그림 크기의 안쪽 상자에(길어서 스크롤해도 그림 끝까지, Codex 검토 6)
+    api.inbox_page_image(bid, r.page).then((x) => { if (x && x.ok) img.src = x.src; });
+    let reset = false;
+    const show = () => { bar.style.left = `${f * 100}%`; range.value = (f * 100).toFixed(1); pct.textContent = `왼쪽에서 ${(f * 100).toFixed(1)}%`; };
+    const at = (ev) => { const b = img.getBoundingClientRect(); if (b.width) { f = Math.min(0.8, Math.max(0.2, (ev.clientX - b.left) / b.width)); show(); } };
+    let drag = false;
+    wrap.addEventListener('pointerdown', (ev) => { drag = true; wrap.setPointerCapture(ev.pointerId); at(ev); });
+    wrap.addEventListener('pointermove', (ev) => { if (drag) at(ev); });
+    wrap.addEventListener('pointerup', () => { drag = false; });
+    wrap.addEventListener('pointercancel', () => { drag = false; });
+    wrap.addEventListener('lostpointercapture', () => { drag = false; });
+    range.addEventListener('input', () => { f = +range.value / 100; show(); });
+    const rb = $('gutterReset');
+    if (rb) rb.addEventListener('click', () => { reset = true; $('modalOk').click(); });
+    show();
+    if (!(await p)) return;
+    const res = await mutate('inbox_scan_set_gutter', bid, r.page, reset ? null : Math.round(f * 10000) / 10000);
+    if (!res) return;
+    const s = res.set || {};
+    toast(`${r.page + 1}쪽 단 경계를 ${reset ? '자동으로 되돌렸습니다' : '옮겼습니다'}.${s.changed ? '' : ' 줄은 그대로입니다.'}${s.ai_reset ? ' 그림 AI 결과를 지웠습니다 — [남은 쪽 읽기]로 이 쪽을 다시 읽어 주세요.' : ''}`, 6000);
+    if (onDone) onDone(res);
   }
   function tiltNote(lay) {
     if (!lay || !lay.warn) return '';
@@ -8704,7 +8747,7 @@
         };
         bodyEl.appendChild(el('div', { class: 'split2 ocr-review-split' }, [el('div', { class: 'ocr-review-left' }, [
           fold('final', 'ocr-final-box', '이 쪽 최종 글', finalSlot),
-          fold('orig', 'ocr-orig-box', '원본(이 PC 안에서만)', el('div', {}, [el('div', { class: 'muted ocr-fold-hint', text: '누르면 크게, 휠로 확대, 끌어서 이동' }), tiltNote(r.layout), zoomBox(img)]))]), right]));
+          fold('orig', 'ocr-orig-box', '원본(이 PC 안에서만)', el('div', {}, [el('div', { class: 'muted ocr-fold-hint', text: '누르면 크게, 휠로 확대, 끌어서 이동' }), tiltNote(r.layout), zoomBox(img), gutterBtn(bid, r, (x) => { if (x.page === cur) draw(x); })]))]), right]));
         markLayout(img, r);
         // v1.1.10(사용자 지정 2026-12-03): 차이마다 고르지 않고, 읽은 엔진(1~2개)의 쪽 전체 글을 나란히 보고 통째로 고름
         const es = r.engines || [];
@@ -8922,6 +8965,15 @@
               el('label', { class: 'inline', style: 'display:block;margin-top:4px' }, [el('input', { type: 'checkbox', checked: r.figs, onchange: async (e) => { const x = await mutate('inbox_scan_decide', bid, +p, { figs: e.target.checked }); if (x) draw(x); } }), ' 본문에 그림 설명 넣기'])]) : '', // append에 null을 넣으면 'null' 글자가 찍힘
             ...(r.engines || []).filter((e) => e !== 'clova' && (r.errors || {})[e] != null).map((e) => visionFailBox(bid, r, e, draw)),
             tiltNote(r.layout),
+            gutterBtn(bid, r, (x) => {
+              // 깨끗한 원본을 다시 불러와 다 그린 뒤에 새 점선(예전 점선이 박힌 그림 위에 겹치지 않게, Codex 검토 6)
+              api.inbox_page_image(bid, p).then((y) => {
+                if (!(y && y.ok)) return;
+                img.addEventListener('load', () => { delete img.dataset.marked; markLayout(img, x); }, { once: true });
+                img.src = y.src;
+              });
+              draw(x);
+            }),
             r.layout && r.layout.cols === 2 ? el('div', { class: 'hint', text: r.layout.side && r.layout.side !== 'both' ? `${sideLabel(r.layout.side)} 읽었습니다(빨간 점선이 찾은 경계, 회색은 뺀 단).` : '2단으로 나눠 읽었습니다(그림의 빨간 점선이 찾은 단 경계). 왼쪽 단 → 오른쪽 단 순서입니다.' }) : '',
             el('div', { class: 'col-label', text: isSkip ? '뺀 쪽(창을 닫으면 목록에 반영, [확정하고 매칭으로] 때 저장)' : '이 쪽 글(학번·이름 줄은 다음 단계에서 빠짐)' }),
             textBox);

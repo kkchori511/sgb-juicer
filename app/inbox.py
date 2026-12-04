@@ -796,12 +796,85 @@ class Inbox:
             if rv:
                 rv.pop("d", None)
                 rv.pop("s", None)
+                rv.pop("m", None)  # 예전 줄로 만든 조합 글이 지금 결과의 조합처럼 남지 않게(조합 글로 쓴 것은 직접 고친 글로 남음, Codex 검토 5)
         sc["review"] = rv_all
         self._scan_refresh(sc)
+        ocr = sc.get("ocr")
+        if isinstance(ocr, list) and (changed or ai_reset) and not self.scan_engines_done(sc):
+            # 그림 AI 결과를 지워 엔진이 다 모이지 않았어도 바뀐 쪽 최종 글은 바로 새 배치로(지운 AI 글이 남아 확정되지 않게, Codex 검토 1)
+            fin = ocr_compare.final_texts(sc)
+            for p in (range(len(ocr)) if ai_reset else changed):
+                if p < len(ocr) and p < len(fin):
+                    ocr[p] = fin[p]
         meta["scan"] = sc
         with self.d.tx() as c:
             self._touch(c, bid, meta=json.dumps(meta, ensure_ascii=False))
         return {"changed": changed, "ai_reset": ai_reset, "words": any((pg or {}).get("words") for pg in sc.get("clova") or [])}
+
+    @_scan_locked
+    def scan_set_gutter(self, bid, page, frac):
+        """한 쪽의 단 경계를 직접 정한다(원본 보기에서 점선 옮기기, 사용자 지정 2026-12-04). frac: 그림 너비 비율(0.2~0.8, 그림 AI 자르기 범위와 같음), None이면 자동으로 되돌림.
+        CLOVA 낱말 좌표로 그 쪽만 다시 배치한다(CLOVA를 다시 부르지 않음). 줄이 바뀌면 그 쪽의 차이별 고른 것을 지운다.
+        한쪽 단만 읽는 중이면 그림 AI가 받은 그림 범위가 달라지므로 그 쪽의 그림 AI 결과를 지운다(다시 읽어야 함, ai_reset)."""
+        from . import ocr_layout
+        if frac is not None:
+            try:
+                frac = round(float(frac), 4)
+            except (TypeError, ValueError):
+                raise DbError("단 경계 값이 올바르지 않습니다.")
+            if not ocr_layout.MANUAL_LO <= frac <= ocr_layout.MANUAL_HI:
+                raise DbError("단 경계는 그림 너비의 20~80% 안에서 정해 주세요.")
+        b = self._scan_review_editable(bid)
+        meta = b["meta"]
+        sc = meta.get("scan") or {}
+        ocr_compare.freeze_legacy(sc)
+        p = int(page)
+        cl = list(sc.get("clova") or [])
+        pg = cl[p] if 0 <= p < len(cl) else None
+        if not pg or not pg.get("words") or not pg.get("w"):
+            raise DbError("이 쪽은 CLOVA 낱말 위치가 없어 단 경계를 옮길 수 없습니다.")
+        cols, side = sc.get("cols") or "auto", sc.get("side") or "both"
+        pg = dict(pg)
+        old_cut = (pg.get("layout") or {}).get("cut")
+        if frac is None:
+            pg.pop("gx_manual", None)
+        else:
+            pg["gx_manual"] = frac
+        if cols == "off" and side == "both" and frac is not None:  # '나누지 않음'이면 옮긴 경계가 쓰이지 않음 — 이 쪽은 2단으로
+            raise DbError("단 나누기가 '나누지 않음'입니다. [단 나누기 바꾸기]에서 '자동'이나 '2단으로 나누기'를 먼저 골라 주세요.")
+        a = ocr_layout.arrange(pg, cols, side)
+        changed = [l["text"] for l in a["lines"]] != [l["text"] for l in (cl[p].get("lines") or [])]
+        cl[p] = a
+        sc["clova"] = cl
+        ai_reset = 0
+        if side != "both" and (a.get("layout") or {}).get("cut") != old_cut:
+            for slot in ocr_compare.VSLOT.values():
+                ai = sc.get(slot) or {}
+                ps = list(ai.get("pages") or [])
+                if p < len(ps) and ps[p]:
+                    ps[p] = None
+                    ai["pages"] = ps
+                    sc[slot] = ai
+                    ai_reset += 1
+        rv_all = sc.get("review") or {}
+        rv = rv_all.get(str(p))
+        if rv and (changed or ai_reset):
+            for k in ("d", "s", "m"):  # 조합 글도 예전 줄로 만든 것이라 지움(Codex 검토 5)
+                rv.pop(k, None)
+            if ai_reset and rv.get("page") in ("ai", *ocr_compare.ENGINES) and rv.get("page") != "clova":
+                rv.pop("page", None)
+        sc["review"] = rv_all
+        if changed or ai_reset:  # 줄도 그림 AI 결과도 그대로면 굳혀 둔 예전 글을 풀지 않음(Codex 검토 5)
+            ocr_compare.unfreeze(sc, [p])
+        self._scan_refresh(sc)
+        ocr = sc.get("ocr")
+        if isinstance(ocr, list) and p < len(ocr) and (changed or ai_reset) and not self.scan_engines_done(sc):
+            # 그림 AI 결과를 지워 엔진이 다 모이지 않았어도 이 쪽 최종 글은 바로 새 경계로(지운 AI 글이 남아 확정되지 않게, Codex 검토 1)
+            ocr[p] = ocr_compare.final_texts(sc)[p]
+        meta["scan"] = sc
+        with self.d.tx() as c:
+            self._touch(c, bid, meta=json.dumps(meta, ensure_ascii=False))
+        return {"page": p, "changed": changed, "ai_reset": ai_reset, "manual": frac is not None}
 
     def _scan_review_editable(self, bid):
         """검토·고르기는 페이지 묶기 단계에서만(확정한 뒤 늦게 도착한 저장이 매칭 내용과 어긋나지 않게, Codex 재검토 R4)."""
@@ -834,6 +907,8 @@ class Inbox:
                 "final": (sc.get("ocr") or [""] * (p + 1))[p] if sc.get("ocr") else "",
                 "w": (cp or {}).get("w") or 0, "h": (cp or {}).get("h") or 0,
                 "edited": rv.get("page") == "edit", "layout": (cp or {}).get("layout") or None, "grid": ocr_compare.is_grid(cp),
+                "words": bool((cp or {}).get("words")), "cols": sc.get("cols") or "auto", "side": sc.get("side") or "both",
+                "gx_manual": (cp or {}).get("gx_manual"),
                 "unreviewed": 1 if ocr_compare.page_need(sc, p) else 0}
 
     @_scan_locked

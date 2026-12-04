@@ -3286,10 +3286,22 @@ class Api:
         """단 나누기·읽을 단 바꾸기: 이미 읽은 CLOVA 결과를 낱말 좌표로 다시 배치(CLOVA를 다시 부르지 않음).
         읽을 단을 바꾸면 Qwen 결과는 지워져 [남은 쪽 읽기]로 다시 읽어야 한다."""
         self._editable()
-        with self._ai_lock:
+        with self._ai_lock:  # OCR 작업권 등록과 같은 잠금 안에서 검사하고 저장(검사 뒤 한 쪽 다시 시도가 옛 배치로 끼어들지 못하게, Codex 검토 3)
             if self._busy.locked():
                 raise db.DbError("OCR이 진행 중입니다. 끝난 뒤 다시 해 주세요.")
-        return self._ib().scan_set_cols(bid, cols, side)
+            return self._ib().scan_set_cols(bid, cols, side)
+
+    @safe
+    def inbox_scan_set_gutter(self, bid, page, frac=None):
+        """한 쪽의 단 경계를 직접 옮기기(원본 보기의 점선, 사용자 지정 2026-12-04). frac=None이면 자동으로 되돌림.
+        CLOVA를 다시 부르지 않는다. 한쪽 단만 읽는 중이면 그 쪽의 그림 AI 결과가 지워져 다시 읽어야 한다."""
+        self._editable()
+        ib = self._ib()
+        with self._ai_lock:  # 검사와 저장을 한 잠금 안에서(Codex 검토 3)
+            if self._busy.locked():
+                raise db.DbError("OCR이 진행 중입니다. 끝난 뒤 다시 해 주세요.")
+            out = ib.scan_set_gutter(bid, page, frac)
+        return {**ib.scan_compare(bid, out["page"]), "set": out}
 
     @safe
     def inbox_scan_retry_ai(self, bid, page, engine="qwen"):
