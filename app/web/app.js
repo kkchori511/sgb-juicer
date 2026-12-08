@@ -3299,12 +3299,14 @@
     toast('기록을 확정했습니다. 오른쪽 [확정 기록]에 들어갔습니다.');
     loadStudent(true);
   }
-  function openDraft(r, text) {
-    BO.drafts[r.id] = { text: text || '', rid: r.id };
+  // [직접 작성] 칸 자리: [고쳐서 확정]은 누른 결과 바로 아래(at = 결과 키), [✍ 직접 작성]은 원문 바로 아래(결과 묶음 위)
+  const draftKey = (b) => `${b.src}:${b.id}:${b.op}`;
+  function openDraft(r, text, b) {
+    BO.drafts[r.id] = { text: text || '', rid: r.id, at: b ? draftKey(b) : '' };
     BO.open.add(r.id);
     renderRecords();
     const d = BO.drafts[r.id];
-    if (d && d.ta) setTimeout(() => d.ta.focus(), 30);
+    if (d && d.ta) setTimeout(() => { d.ta.focus({ preventScroll: true }); d.ta.closest('.draft-box').scrollIntoView({ block: 'nearest' }); }, 30);
   }
   // 결과 상자 모양: AI가 만든 결과는 보라 점선, 원문·직접 작성·이전 확정본은 회색 실선, 확정된 결과는 초록 실선 + '✔ 확정됨'
   const AI_OPS = new Set(['trait', 'chat', 'refine', 'polish', 'synth', 'tag_trial', 'tag_bulk']);
@@ -3330,7 +3332,7 @@
       aiSrcLine(b),
       el('div', { class: 'rcard-foot' }, [
         el('button', { type: 'button', class: "small btn-confirm", disabled: locked || (r.confirmed && b.text === r.content), text: '✔ 이걸로 확정', onclick: () => confirmText(r, b.text) }),
-        el('button', { type: 'button', class: 'small', disabled: locked, text: '고쳐서 확정', title: '이 글을 [직접 작성] 칸에 불러와 고친 뒤 확정합니다', onclick: () => openDraft(r, b.text) }),
+        el('button', { type: 'button', class: 'small', disabled: locked, text: '고쳐서 확정', title: '이 글을 [직접 작성] 칸에 불러와 고친 뒤 확정합니다', onclick: () => openDraft(r, b.text, b) }),
         el('span', { class: 'spacer' }),
         candDelBtn(b, locked, () => loadStudent(true)),
         menuBox('⋯', [
@@ -3354,10 +3356,15 @@
       items.innerHTML = '';
       if (!open) return;
       const more = BO.more.has(r.id);
-      list.slice(0, more ? list.length : 3).forEach((b) => items.appendChild(bundleItem(r, b, locked)));
-      if (list.length > 3) items.appendChild(el('button', { type: 'button', class: 'small link', text: more ? '이전 결과 접기' : `이전 ${list.length - 3}개 더 보기`, onclick: () => { if (more) BO.more.delete(r.id); else BO.more.add(r.id); draw(); } }));
+      const d = BO.drafts[r.id];
+      list.slice(0, more ? list.length : 3).forEach((b) => {
+        items.appendChild(bundleItem(r, b, locked));
+        if (d && d.at && d.at === draftKey(b)) { const dbx = draftBox(r, locked); if (dbx) { items.appendChild(dbx); d.placed = true; } }
+      });
+      if (list.length > 3) items.appendChild(el('button', { type: 'button', class: 'small link', text: more ? '이전 결과 접기' : `이전 ${list.length - 3}개 더 보기`, onclick: () => { if (more) BO.more.delete(r.id); else BO.more.add(r.id); redraw(); } }));
     };
-    tgl.addEventListener('click', () => { if (BO.open.has(r.id)) BO.open.delete(r.id); else BO.open.add(r.id); draw(); });
+    const redraw = () => (BO.drafts[r.id] ? renderRecords() : draw()); // 작성 칸이 열려 있으면 자리를 다시 정함(글은 BO.drafts에 남음)
+    tgl.addEventListener('click', () => { if (BO.open.has(r.id)) BO.open.delete(r.id); else BO.open.add(r.id); redraw(); });
     draw();
     wrap.append(tgl, items);
     return wrap;
@@ -3442,9 +3449,18 @@
       const bx = bundleBox(r, r.bundle, '변환 결과', locked);
       if (bx) card.appendChild(bx);
     }
-    const dbx = draftBox(r, locked);
-    if (dbx) card.appendChild(dbx);
+    placeDraft(card, r, locked);
     return card;
+  }
+  // 작성 칸이 고른 결과 아래에 들어가지 못했으면(빈 칸으로 열었거나 그 결과가 접혀 숨음) 원문 바로 아래, 결과 묶음 위에
+  function placeDraft(card, r, locked) {
+    const d = BO.drafts[r.id];
+    if (!d) return;
+    if (d.placed) { d.placed = false; return; }
+    const dbx = draftBox(r, locked);
+    if (!dbx) return;
+    const bx = [...card.children].find((x) => x.classList.contains('bundle'));
+    if (bx) card.insertBefore(dbx, bx); else card.appendChild(dbx);
   }
   // ---------- v0.22 행특 설계 카드(행동특성 및 종합의견) ----------
   // 성격유형 → 성격 설명 → 영역(학업 역량·학업 태도·인성 및 학업 외 소양)마다 키워드 0~3개·실제 사례(선택) → [AI 변환] → 결과 묶음 → 확정
@@ -3551,8 +3567,7 @@
     if (r) {
       const bx = bundleBox(r, (r.bundle || []).filter((b) => b.op !== 'prev_applied'), '변환 결과', locked);
       if (bx) card.appendChild(bx);
-      const dbx = draftBox(r, locked);
-      if (dbx) card.appendChild(dbx);
+      placeDraft(card, r, locked);
     }
     return card;
   }
