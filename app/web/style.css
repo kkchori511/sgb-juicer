@@ -2539,3 +2539,17 @@ tr.row-skip td { opacity: .55; }
 .upd-note-body p { margin: 4px 0; }
 .upd-note-body .note-h1, .upd-note-body .note-h2 { font-weight: 800; font-size: 1.05em; margin: 8px 0 4px; }
 .upd-note-body .note-h3 { font-weight: 700; margin: 6px 0 2px; }
+/* [고쳐서 확정] 작성 칸(위)과 그 결과(아래)를 왼쪽 스프링 선으로 잇고, 위 끝 화살표가 작성 칸을 가리킴(2026-12-15).
+   선은 app.js drawDraftArrow가 실제 높이에 맞춰 SVG로 그림(양 끝 곧은 선 + 스프링 고리 + 화살표).
+   열 때 한 번만 아래→위로 드러나고 멈춤(반복 움직임 없음). 고치는 중인 두 상자와 화살표는 네온 핑크, 두 상자 테두리만 옅은 빛 번짐. */
+.draft-pair { position: relative; display: flex; flex-direction: column; gap: 8px; padding-left: 30px; --link: #ff2e93; --link-glow: rgba(255, 46, 147, 0.36); }
+.draft-pair > .draft-box, .draft-pair > .cand { margin-top: 0; border: 2px solid var(--link); box-shadow: 0 0 6px var(--link-glow), 0 0 11px rgba(255, 46, 147, 0.18); }
+.draft-arrow { position: absolute; left: 1px; top: 14px; bottom: 22px; width: 29px; pointer-events: none; color: var(--link); animation: draft-up 0.6s ease-out both; }
+.draft-arrow > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+@keyframes draft-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } } /* 선은 상자 안에만 그림(바깥으로 넓힌 inset은 WebKit에서 잘림) */
+.draft-pair.drawn .draft-arrow { animation: none; }
+@media (prefers-reduced-motion: reduce) { .draft-arrow { animation: none; } }
+
+/* 긴 글을 쓰는 칸(항목별 기록·최종안, 태그별 기록): 끝 너머로 더 스크롤해 마지막 상자가 칸 맨 위에 딱 붙을 때까지(높이는 app.js tailRoom이 계산, 2026-12-15) */
+.rec-records:not(.folded)::after, .rec-final:not(.folded-all)::after, .tv-main::after { content: ''; display: block; height: var(--tail, 0px); }
+@media (max-aspect-ratio: 1/1) { .rec-final:not(.folded-all)::after { display: none; } } /* 위아래로 쌓을 때는 최종안이 위라 아래 기록 끝에만 */

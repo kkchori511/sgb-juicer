@@ -3302,7 +3302,7 @@
   // [직접 작성] 칸 자리: [고쳐서 확정]은 누른 결과 바로 아래(at = 결과 키), [✍ 직접 작성]은 원문 바로 아래(결과 묶음 위)
   const draftKey = (b) => `${b.src}:${b.id}:${b.op}`;
   function openDraft(r, text, b) {
-    BO.drafts[r.id] = { text: text || '', rid: r.id, at: b ? draftKey(b) : '' };
+    BO.drafts[r.id] = { text: text || '', rid: r.id, at: b ? draftKey(b) : '', from: b ? bundleLabel(b).replace(/^[^\p{L}\p{N}]+/u, '') : '' }; // from: 고치는 결과 제목(앞 그림 글자 뺌)
     BO.open.add(r.id);
     renderRecords();
     const d = BO.drafts[r.id];
@@ -3358,8 +3358,14 @@
       const more = BO.more.has(r.id);
       const d = BO.drafts[r.id];
       list.slice(0, more ? list.length : 3).forEach((b) => {
-        items.appendChild(bundleItem(r, b, locked));
-        if (d && d.at && d.at === draftKey(b)) { const dbx = draftBox(r, locked); if (dbx) { items.appendChild(dbx); d.placed = true; } }
+        // [고쳐서 확정] 작성 칸은 그 결과 바로 위, 왼쪽 선(아래 결과 → 위 작성 칸 화살표, 열 때 한 번 그어짐)으로 잇고 두 상자 테두리를 맞춤(사용자 지정 2026-12-15)
+        const dbx = d && d.at && d.at === draftKey(b) ? draftBox(r, locked) : null;
+        if (dbx) {
+          items.appendChild(el('div', { class: 'draft-pair' + (d.drawn ? ' drawn' : '') }, [dbx,
+            bundleItem(r, b, locked), draftArrow()]));
+          d.placed = true;
+          d.drawn = true; // 선이 그어지는 움직임은 처음 열 때 한 번만(다시 그려도 반복하지 않음)
+        } else items.appendChild(bundleItem(r, b, locked));
       });
       if (list.length > 3) items.appendChild(el('button', { type: 'button', class: 'small link', text: more ? '이전 결과 접기' : `이전 ${list.length - 3}개 더 보기`, onclick: () => { if (more) BO.more.delete(r.id); else BO.more.add(r.id); redraw(); } }));
     };
@@ -3368,6 +3374,42 @@
     draw();
     wrap.append(tgl, items);
     return wrap;
+  }
+  // [고쳐서 확정] 연결 선: 아래 결과 → 위 작성 칸. 양 끝은 곧은 선, 가운데는 스프링 고리, 위 끝 화살표. 높이가 바뀌면 다시 그림
+  function draftArrow() {
+    const box = el('span', { class: 'draft-arrow', 'aria-hidden': 'true' });
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    const line = document.createElementNS(NS, 'path');
+    const head = document.createElementNS(NS, 'path');
+    line.setAttribute('fill', 'none'); line.setAttribute('stroke', 'currentColor'); line.setAttribute('stroke-width', '1.9');
+    line.setAttribute('stroke-linecap', 'round'); line.setAttribute('stroke-linejoin', 'round');
+    head.setAttribute('fill', 'currentColor');
+    svg.append(line, head);
+    box.appendChild(svg);
+    let lastH = -1;
+    const draw = () => {
+      const h = box.clientHeight;
+      if (!h || h === lastH) return;
+      lastH = h;
+      // 모든 선이 상자 안(0~28, 0~h)에 들어오게 그린다(WebKit은 상자 밖으로 넓힌 clip-path를 따르지 않아 밖으로 나간 선이 잘림)
+      const x = 12, S = 12, R = 6, A = 7; // 세로선 자리, 곧은 선 길이, 고리 세로 크기, 고리 가로 폭(작으면 고리 속이 메워져 점처럼 보임)
+      const top = 6, bot = h - 6, yb = bot - S, yt = top + S, L = yb - yt;
+      const d = [`M28 ${bot}`, `L${x} ${bot}`, `L${x} ${yb}`];
+      if (L > 18) {
+        const n = Math.max(1, Math.round(L / 16)), c = L / (2 * Math.PI * n), steps = n * 32;
+        for (let k = 1; k <= steps; k++) {
+          const t = (2 * Math.PI * n * k) / steps;
+          d.push(`L${(x + A * Math.sin(t)).toFixed(2)} ${(yb - (c * t + R * Math.cos(t) - R)).toFixed(2)}`);
+        }
+      }
+      d.push(`L${x} ${top}`, `L20 ${top}`);
+      line.setAttribute('d', d.join(' '));
+      head.setAttribute('d', `M19 ${top - 5.5} L28 ${top} L19 ${top + 5.5} Z`);
+    };
+    if (window.ResizeObserver) new ResizeObserver(draw).observe(box);
+    requestAnimationFrame(draw);
+    return box;
   }
   // [직접 작성] 칸: 원문·결과에서 문장을 끌어 골라 넣거나 직접 써서 확정·후보 저장·새 기록
   function draftBox(r, locked) {
@@ -3386,7 +3428,7 @@
     const close = () => { delete BO.drafts[r.id]; if (activeDraft === d) activeDraft = null; renderRecords(); };
     const need = () => { if (!ta.value.trim()) { toast('작성한 글이 비어 있습니다.'); return false; } return true; };
     return el('div', { class: 'draft-box' }, [
-      el('div', { class: 'draft-head' }, [el('b', { text: '✍ 직접 작성' }), el('span', { class: 'muted', text: '원문·결과에서 끌어 고른 문장은 [⤵ 작성 칸에 넣기]로 들어옵니다.' }), el('span', { class: 'spacer' }), bc]),
+      el('div', { class: 'draft-head' }, [el('b', { text: d.from ? `✍ ${d.from} 내용을 고치는 중` : '✍ 직접 작성' }), el('span', { class: 'spacer' }), bc]),
       ta,
       el('div', { class: 'rcard-foot' }, [
         el('button', { type: 'button', class: "small btn-confirm", disabled: locked, text: '✔ 확정', onclick: () => { if (need()) confirmText(r, ta.value); } }),
@@ -4077,6 +4119,38 @@
     loadStudent(true);
     actionToast(mode === 'append' ? '최종안 뒤에 이어 붙였습니다.' : '최종안으로 채택했습니다.', '되돌리기', async () => { if (await mutate('edit_final', ctx.gid, ctx.item, ctx.sno, prev, ctx.year)) { toast('원래 최종안으로 되돌렸습니다.'); if (R.sno === ctx.sno) loadStudent(true); } }, 20000);
   }
+  // ---------- 끝 너머 스크롤(사용자 지정 2026-12-15) ----------
+  // 긴 글을 쓰는 칸은 끝에 여백(::after 높이 --tail)을 두어 마지막 상자가 스크롤 칸 맨 위에 딱 붙을 때까지만 올라가게 한다.
+  // 세로로 긴 화면에서는 기록 칸이 스스로 스크롤하지 않고 바깥(.rec-main)이 스크롤하므로, 가장 가까운 스크롤 칸을 찾아 잰다.
+  function tailRoom(host, sel) {
+    if (!host || !window.ResizeObserver) return;
+    let raf = 0, watched = null;
+    const ro = new ResizeObserver(() => sched());
+    const scroller = () => { let x = host; while (x && x !== document.body) { const o = getComputedStyle(x).overflowY; if (o === 'auto' || o === 'scroll') return x; x = x.parentElement; } return null; };
+    const fit = () => {
+      raf = 0;
+      if (getComputedStyle(host, '::after').display === 'none') { host.style.setProperty('--tail', '0px'); return; }
+      const sc = scroller();
+      const boxes = [...host.querySelectorAll(sel)].filter((b) => b.getClientRects().length);
+      const box = boxes[boxes.length - 1];
+      if (box !== watched) { if (watched) ro.unobserve(watched); watched = box || null; if (box) ro.observe(box); }
+      if (!sc || !box) { host.style.setProperty('--tail', '0px'); return; }
+      const cur = parseFloat(host.style.getPropertyValue('--tail')) || 0;
+      const top = box.getBoundingClientRect().top - sc.getBoundingClientRect().top - sc.clientTop + sc.scrollTop; // 스크롤 안 좌표
+      const pad = parseFloat(getComputedStyle(sc).paddingTop) || 0;
+      const need = Math.max(0, Math.ceil(top - pad + sc.clientHeight - (sc.scrollHeight - cur)));
+      if (Math.abs(need - cur) > 1) host.style.setProperty('--tail', `${need}px`);
+    };
+    const sched = () => { if (!raf) raf = requestAnimationFrame(fit); };
+    new MutationObserver(sched).observe(host, { childList: true, subtree: true });
+    ro.observe(host);
+    if (host.parentElement) ro.observe(host.parentElement);
+    window.addEventListener('resize', sched);
+    sched();
+  }
+  tailRoom($('recRecords'), '.rcard');
+  tailRoom($('recFinal'), '.final-sec, .conf-sec, .res-sec');
+  tailRoom($('tvMain'), '.tv-rec');
   // ---------- 후보 문장을 최종안에 넣기 ----------
   // 글 칸 높이를 글에 맞춘다(스크롤 없이 한눈에, 한 줄 여유, 최소 min px · 최대 없음). 입력·코드로 넣기·폭 바뀜·접었다 펼침 때 다시 맞춘다.
   // 최종안 칸, 그리고 글을 눌러 고치는 칸 모두(v1.1.10, 사용자 지정 2026-12-03: 확정 기록 등 눌러 고칠 때 칸 안 스크롤이 생기지 않게)
