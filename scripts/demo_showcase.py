@@ -5,7 +5,7 @@
 - [AI 변환]은 시험용 가짜 응답(500자 안팎, 키·크레딧 쓰지 않음).
 - 확인용 자료를 미리 넣는다(수정 상황에 맞게 바꿈): AI 실행 창 📋 최근 추가 요구 사항 3개, 대수(2학년 4반) 세특 20401 맨 위 '데모: 긴 AI 결과' — 1000바이트 안팎 AI 결과가 붙어 있어 눌러만 보면 된다.
   확인할 화면이 바뀌면 FIX_* 값을 그 확인에 맞게 바꾼다(사용자 지정: 데모는 항상 눌러만 보면 확인되게).
-- 실행: .venv/bin/python scripts/demo_showcase.py
+- 실행: .venv/bin/python scripts/demo_showcase.py  (껐다 켜도 남는지 볼 때는 --keep: 바로 전 복사본을 이어 씀)
 """
 import os
 import shutil
@@ -17,8 +17,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "showcase", "생기부착즙기_데이터")
 if not os.path.isdir(SRC):
     subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "make_showcase.py"), os.path.join(ROOT, "showcase")], check=True)
-DATA = os.path.join(tempfile.mkdtemp(prefix="sgb-showcase-"), "생기부착즙기_데이터")
-shutil.copytree(SRC, DATA)
+# --keep: 바로 전 데모의 복사본을 그대로 이어 씀(껐다 켜도 남는지 확인할 때). 없으면 새로 복사
+LAST = os.path.join(ROOT, "showcase", ".last_demo")
+KEEP = "--keep" in sys.argv[1:]
+prev = open(LAST, encoding="utf-8").read().strip() if KEEP and os.path.exists(LAST) else ""
+if prev and os.path.isdir(prev):
+    DATA = prev
+else:
+    KEEP = False
+    DATA = os.path.join(tempfile.mkdtemp(prefix="sgb-showcase-"), "생기부착즙기_데이터")
+    shutil.copytree(SRC, DATA)
+    with open(LAST, "w", encoding="utf-8") as f:
+        f.write(DATA)
 os.environ["SGB_DATA_DIR"] = DATA
 os.chdir(ROOT)
 sys.path.insert(0, ROOT)
@@ -75,7 +85,8 @@ def seed_fix():
 
 
 if __name__ == "__main__":
-    seed_fix()
+    if not KEEP:
+        seed_fix()
     print(f"데모 자료(복사본): {DATA}", flush=True)
     from app.main import main
 

@@ -2668,11 +2668,11 @@
     }
     // v0.31 예시 하나 고르기: '' = 프롬프트에 든 예시 그대로, 'none' = 예시 없이, 그 밖 = 예시 목록의 id. 지금 담당 과목과 같은 예시를 맨 위에
     let exOpts = '', exList = [];
-    const exKey = `sgb_ex_pick:${kind || ''}:${R.slot ? slotKey(R.slot) : ''}`;
+    const exKey = `${kind || ''}:${R.slot ? slotKey(R.slot) : ''}`; // 고른 예시는 설정 파일 example_pick에(localStorage는 앱을 끄면 지워짐)
     if (opts) {
       const er = await rawCall('examples_list');
       exList = er && er.ok ? er.examples : [];
-      const exPick = localStorage.getItem(exKey) || '';
+      const exPick = (cfg.example_pick && cfg.example_pick[exKey]) || '';
       const here = R.slot ? String(R.slot.label || '').replace(/\s+/g, '') : '';
       const item = R.slot ? R.slot.item : '';
       const sameSubj = (e) => here && e.subject && here.includes(e.subject.replace(/\s+/g, ''));
@@ -2711,7 +2711,10 @@
     const out = await shown.then((ok) => {
       if (!ok) return null;
       const example = $('aiExample') ? $('aiExample').value : '';
-      if ($('aiExample')) { try { localStorage.setItem(exKey, example); } catch (e) { /* 무시 */ } }
+      if ($('aiExample') && ((cfg.example_pick || {})[exKey] || '') !== example) {
+        cfg.example_pick = { ...(cfg.example_pick || {}), [exKey]: example };
+        saveCfg({ example_pick: cfg.example_pick });
+      }
       const tl = $('aiTitleLead');
       if (tl) titleLeadSet(tl.checked);
       extraHistAdd($('aiExtra') ? $('aiExtra').value : '');
