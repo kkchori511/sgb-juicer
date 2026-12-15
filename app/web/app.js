@@ -2685,11 +2685,11 @@
         + (mine.length ? `<optgroup label="직접 만든 예시">${mine.map(o).join('')}</optgroup>` : '')
         + areas.map((a) => `<optgroup label="📦 ${escHtml(a)}">${rest.filter((e) => (e.area || '기타') === a).map(o).join('')}</optgroup>`).join('');
     }
-    const html = `<div class="ai-conf"><b>${escHtml(title)}</b> — AI로 실행할까요?<table>${confRowsHtml(rows)}`
+    const html = `<div class="ai-conf"><div class="ai-drag" title="끌어서 창을 옮깁니다" aria-hidden="true">⠿</div><div class="ai-conf-title" title="끌어서 창을 옮깁니다"><b>${escHtml(title)}</b> — AI로 실행할까요?</div><table>${confRowsHtml(rows)}`
       + (opts ? `<tr><th>프롬프트</th><td><select id="aiPrompt">${opts}</select></td></tr>` : '')
       + (exOpts ? `<tr><th>예시</th><td><select id="aiExample">${exOpts}</select><div class="muted ai-ex-prev" id="aiExPrev"></div></td></tr>` : '') + '</table>'
       + (['refine', 'polish'].includes(kind) ? `<label class="inline ai-title-lead" title="${escHtml(TITLE_LEAD_TIP)}"><input type="checkbox" id="aiTitleLead"${titleLeadGet() ? ' checked' : ''}> 기록 제목을 넣어 시작 <span class="muted">(예: '방정식의 재구조화 활동을 통해 ~')</span></label>` : '')
-      + `<label class="ai-extra-label" for="aiExtra">이번 추가 요구 사항 <span class="muted">(선택 / 이번 실행에만 / 저장된 지침은 그대로)</span></label>`
+      + `<div class="ai-extra-head"><label class="ai-extra-label" for="aiExtra">이번 추가 요구 사항 <span class="muted">(선택 / 이번 실행에만 / 저장된 지침은 그대로)</span></label><span class="spacer"></span><span id="aiExtraHist"></span></div>`
       + `<textarea id="aiExtra" rows="2" maxlength="1000" placeholder="예: 숫자는 빼 줘 / 탐구 과정을 더 강조 / 두 문장으로 짧게"></textarea>`
       + `<p class="hint">${warn ? `${escHtml(warn)}<br>` : ''}AI에는 글과 프롬프트만 보냅니다(명렬의 학번·이름은 보내지 않음). 글 속에 적힌 이름은 그대로 가니 확인하세요. 원문에 없는 활동·결과물은 지어내지 않게 합니다. 실행하면 크레딧이 듭니다.${wiz ? '<br>결과를 보며 대화로 고치고 싶으면 왼쪽 아래 [<i class="ico-hat"></i>프롬프트 마법사]를 누르세요.' : ''}</p></div>`;
     $('modalOk').classList.add('ai-btn');
@@ -2700,6 +2700,8 @@
     // 반환: 취소면 null, 실행이면 { extra(추가 요구 사항), prompt(고른 프롬프트 id), kind }
     const shown = modal(html, true, true, 'AI 실행', '취소');
     confRowsMount(rows);
+    const undrag = modalDrag($('modalBox'), [document.querySelector('#modalMsg .ai-drag'), document.querySelector('#modalMsg .ai-conf-title')]);
+    const unhist = extraHistMount($('aiExtraHist'), $('aiExtra'));
     const exSel = $('aiExample');
     if (exSel) {
       const prev = () => { const e = exList.find((x) => x.id === exSel.value); $('aiExPrev').textContent = e ? `${e.text.slice(0, 110)}${e.text.length > 110 ? '…' : ''}` : exSel.value === 'none' ? '예시를 보내지 않습니다.' : '고른 프롬프트에 저장된 예시를 씁니다.'; };
@@ -2712,11 +2714,92 @@
       if ($('aiExample')) { try { localStorage.setItem(exKey, example); } catch (e) { /* 무시 */ } }
       const tl = $('aiTitleLead');
       if (tl) titleLeadSet(tl.checked);
+      extraHistAdd($('aiExtra') ? $('aiExtra').value : '');
       return { extra: ($('aiExtra') ? $('aiExtra').value : '').trim(), prompt: $('aiPrompt') ? $('aiPrompt').value : '', kind: kind || '', example, titleLead: !!(tl && tl.checked) };
     })
-      .finally(() => { $('modalOk').classList.remove('ai-btn'); if (wb) wb.remove(); });
+      .finally(() => { $('modalOk').classList.remove('ai-btn'); if (wb) wb.remove(); unhist(); undrag(); });
     if (goWiz) setTimeout(() => wiz(), 0);
     return out;
+  }
+  // '이번 추가 요구 사항' 최근 3개(사용자 지정 2026-12-15): 모든 AI 실행이 함께 씀, [AI 실행]을 누를 때만 남김(같은 글은 맨 앞으로).
+  // 설정 파일(cfg.extra_hist)에 둔다 — 화면 저장소(localStorage)는 앱을 끄면 지워짐
+  const extraHist = () => (Array.isArray(cfg.extra_hist) ? cfg.extra_hist.filter((x) => typeof x === 'string' && x.trim()).slice(0, 3) : []);
+  function extraHistAdd(text) {
+    const t = String(text || '').trim();
+    if (!t) return;
+    cfg.extra_hist = [t, ...extraHist().filter((x) => x !== t)].slice(0, 3);
+    saveCfg({ extra_hist: cfg.extra_hist });
+  }
+  // 제목 줄 오른쪽 📋: 누르면 AI 실행 창 옆(오른쪽, 자리 없으면 왼쪽)에 최근 목록 상자. 글은 줄이지 않고 다 보이고, 고르면 칸을 그 글로 바꿈.
+  // 기록이 없으면 흐린 버튼(누를 수 없음). 반환: 창을 닫을 때 부를 정리 함수
+  function extraHistMount(slot, ta) {
+    if (!slot || !ta) return () => {};
+    const list = extraHist();
+    const btn = el('button', { type: 'button', class: 'small extra-hist-btn', disabled: !list.length, 'aria-label': '최근 추가 요구 사항', 'aria-expanded': 'false',
+      title: list.length ? `최근 추가 요구 사항 ${list.length}개에서 고르기` : '아직 쓴 추가 요구 사항이 없습니다', text: '📋' });
+    slot.appendChild(btn);
+    let pop = null;
+    const place = () => {
+      if (!pop) return;
+      const b = $('modalBox').getBoundingClientRect(), gap = 12, MIN = 220;
+      const rightRoom = window.innerWidth - 8 - b.right - gap, leftRoom = b.left - gap - 8;
+      let W, left;
+      if (rightRoom >= MIN) { W = Math.min(340, rightRoom); left = b.right + gap; } // 오른쪽 옆(자리만큼 줄여서)
+      else if (leftRoom >= MIN) { W = Math.min(340, leftRoom); left = b.left - gap - W; } // 왼쪽 옆
+      else { W = Math.min(340, window.innerWidth - 16); left = Math.max(8, window.innerWidth - 8 - W); } // 옆자리가 없으면 오른쪽 끝에 겹쳐서
+      pop.style.left = `${left}px`; pop.style.width = `${W}px`;
+      // 높이: '이번 추가 요구 사항' 줄 바로 옆(상자 제목이 그 줄과 같은 높이). 아래가 모자라면 위로 올림
+      pop.style.maxHeight = `${window.innerHeight - 16}px`;
+      const rowTop = btn.closest('.ai-extra-head').getBoundingClientRect().top;
+      const top = Math.min(rowTop - 12, window.innerHeight - 8 - pop.offsetHeight);
+      pop.style.top = `${Math.max(8, top)}px`;
+    };
+    const outside = (e) => { if (pop && !pop.contains(e.target) && e.target !== btn) close(); };
+    function close() {
+      if (!pop) return;
+      pop.remove(); pop = null;
+      btn.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('resize', place);
+      window.removeEventListener('sgb-modal-move', place);
+    }
+    const pick = (t) => { ta.value = t; ta.dispatchEvent(new Event('input')); close(); ta.focus(); };
+    btn.addEventListener('click', () => {
+      if (pop) { close(); return; }
+      pop = el('div', { class: 'extra-hist-pop', role: 'dialog', 'aria-label': '최근 추가 요구 사항' }, [el('div', { class: 'extra-hist-title', text: `최근 추가 요구 사항 ${list.length}개` }),
+        ...list.map((t) => el('button', { type: 'button', class: 'extra-hist-item', text: t, onclick: () => pick(t) }))]);
+      $('modal').appendChild(pop);
+      place();
+      btn.setAttribute('aria-expanded', 'true');
+      document.addEventListener('pointerdown', outside, true);
+      window.addEventListener('resize', place);
+      window.addEventListener('sgb-modal-move', place);
+    });
+    return close;
+  }
+  // 확인 창 끌어서 옮기기(AI 실행 창, 사용자 지정 2026-12-15): handles를 잡고 끌면 box가 움직임. 화면 밖으로 다 나가지 않게, 닫으면 가운데로
+  function modalDrag(box, handles) {
+    let dx = 0, dy = 0;
+    const hs = handles.filter(Boolean);
+    const down = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const sx = e.clientX - dx, sy = e.clientY - dy;
+      const r0 = box.getBoundingClientRect(), bx = r0.left - dx, by = r0.top - dy; // 옮기기 전 자리
+      const move = (ev) => {
+        const keep = 60; // 창이 화면에 이만큼은 남게
+        dx = Math.min(window.innerWidth - keep - bx, Math.max(keep - r0.width - bx, ev.clientX - sx));
+        dy = Math.min(window.innerHeight - keep - by, Math.max(-by, ev.clientY - sy));
+        box.style.transform = `translate(${dx}px, ${dy}px)`;
+        window.dispatchEvent(new Event('sgb-modal-move'));
+      };
+      const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.body.classList.remove('modal-dragging'); };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+      document.body.classList.add('modal-dragging');
+    };
+    hs.forEach((h) => { h.classList.add('drag-handle'); h.addEventListener('pointerdown', down); });
+    return () => { hs.forEach((h) => h.removeEventListener('pointerdown', down)); box.style.transform = ''; };
   }
   // onStop: [다음 건부터 중지](여러 건일 때), onCancel: [바로 중지](언제나)
   // o: { stopText, stopTitle, stopDone, wait, first } — OCR처럼 다른 문구가 필요할 때

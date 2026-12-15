@@ -915,7 +915,25 @@ button.ai-btn::before { content: '✧'; font-size: 1.25em; line-height: 1; flex:
 
 /* AI 실행 확인 창: 이번 추가 요구 사항 */
 .ai-conf .ai-extra-label { display: block; font-weight: 700; margin: 10px 0 4px; }
-.ai-conf #aiExtra { width: 100%; resize: vertical; }
+/* 제목 줄 오른쪽 📋: 최근 추가 요구 사항 3개(2026-12-15) */
+.ai-conf .ai-extra-head { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; }
+.ai-conf .ai-extra-head .ai-extra-label { flex: 0 1 auto; min-width: 0; margin: 0; }
+.ai-conf .ai-extra-head > #aiExtraHist { flex: none; display: inline-flex; align-items: center; }
+/* 📋는 테두리·바탕 없이 글자보다 조금 크게(제목 줄에 맞춤) */
+.ai-extra-head .extra-hist-btn { display: inline-flex !important; align-items: center; padding: 0 2px !important; min-height: 0 !important; height: auto;
+  border: none !important; background: none !important; box-shadow: none !important; font-size: 1.15em; line-height: 1; }
+.ai-extra-head .extra-hist-btn:hover:not(:disabled), .ai-extra-head .extra-hist-btn[aria-expanded="true"] { opacity: 0.7; }
+.ai-extra-head .extra-hist-btn:disabled { opacity: 0.35; filter: grayscale(1); }
+/* 최근 목록 상자: AI 실행 창 옆에 따로. 항목마다 검정 테두리 상자, 글은 줄이지 않고 다 보임 */
+.extra-hist-pop { position: fixed; z-index: 5; display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--input); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-overlay); }
+.extra-hist-title { font-size: 13px; font-weight: 800; color: var(--muted); }
+.extra-hist-pop button.extra-hist-item { display: block; width: 100%; min-height: 0; padding: 9px 11px; text-align: left; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere;
+  font-size: 14px; font-weight: 500; line-height: 1.55; border: 1.5px solid var(--text); border-radius: 10px; background: var(--input); color: var(--text); }
+.extra-hist-pop button.extra-hist-item:hover { background: var(--surface-2); }
+/* AI 실행 창 끌어서 옮기기: 맨 위 손잡이(⠿)와 제목 줄 */
+.ai-conf .ai-drag { text-align: center; color: var(--muted); font-size: 14px; line-height: 1; margin: -12px 0 6px; letter-spacing: 2px; }
+.ai-conf .drag-handle { cursor: move; user-select: none; -webkit-user-select: none; }
+body.modal-dragging, body.modal-dragging * { cursor: move !important; user-select: none !important; -webkit-user-select: none !important; }
 .badge.extra-badge { background: var(--accent-soft); border-color: var(--accent-soft-hover); color: var(--accent-hover); }
 
 /* Inbox 정제: 정제하지 않은 행의 정제 결과 칸은 비우고 안내만 */

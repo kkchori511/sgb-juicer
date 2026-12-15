@@ -56,6 +56,8 @@ DEFAULTS = {
     "ocr_fix_model": "",
     "ocr_mask": 0.12,
     "ocr_ai_consent": False,
+    # AI 실행 확인 창 '이번 추가 요구 사항' 최근 3개(앞이 최근). 화면 저장소(localStorage)는 앱을 끄면 지워져서 설정 파일에(2026-12-15)
+    "extra_hist": [],
 }
 
 _lock = threading.Lock()
@@ -104,6 +106,9 @@ def _normalize(cfg: dict) -> dict:
         cfg["ocr_mask"] = min(0.4, max(0.0, round(float(cfg.get("ocr_mask")), 3)))
     except (TypeError, ValueError):
         cfg["ocr_mask"] = 0.12
+    hist = cfg.get("extra_hist")
+    hist = [str(x).strip()[:1000] for x in hist if isinstance(x, str) and x.strip()] if isinstance(hist, list) else []
+    cfg["extra_hist"] = list(dict.fromkeys(hist))[:3]
     for k in ("privacy_block", "setup_done", "menu_collapsed", "weight_sum_check", "ocr_ai_consent"):
         cfg[k] = bool(cfg.get(k))
     try:
