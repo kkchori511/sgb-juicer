@@ -11,3 +11,5 @@ dist/
 !tests/fixtures/*.sqlite
 .dorms-check/
 e2e/
+
+showcase/

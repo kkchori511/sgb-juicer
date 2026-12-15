@@ -3382,6 +3382,7 @@
     d.ta = ta;
     activeDraft = d;
     upd();
+    fitFinalTa(ta, 120); // 글 높이 + 한 줄로(칸 안 스크롤 없게, [⤵ 넣기]로 들어온 글도)
     const close = () => { delete BO.drafts[r.id]; if (activeDraft === d) activeDraft = null; renderRecords(); };
     const need = () => { if (!ta.value.trim()) { toast('작성한 글이 비어 있습니다.'); return false; } return true; };
     return el('div', { class: 'draft-box' }, [
