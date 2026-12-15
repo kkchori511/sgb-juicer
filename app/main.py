@@ -114,7 +114,10 @@ def main():
     api = Api()
     geo = config.load().get("window") or {}
     kwargs = {}
-    if geo.get("width") and geo.get("height") and geo.get("x", -99999) > -2000 and geo.get("y", -99999) > -2000:
+    from . import screen_guard
+
+    # 저장된 자리가 지금 모니터 어디에도 보이지 않으면(바깥 모니터를 뺀 경우 등) 버리고 본 모니터에 최대화
+    if geo.get("width") and geo.get("height") and geo.get("x", -99999) > -2000 and geo.get("y", -99999) > -2000 and screen_guard.saved_ok(geo):
         kwargs = {"x": geo["x"], "y": geo["y"], "width": geo["width"], "height": geo["height"]}
     else:
         kwargs = {"width": 1366, "height": 860, "maximized": True}  # 첫 실행은 최대화
@@ -136,6 +139,7 @@ def main():
             splash = None
     api.attach_splash(splash, bool(kwargs.get("maximized")))
     api.attach(window)
+    screen_guard.watch(window)  # 켜 둔 동안 모니터를 빼 창이 화면 밖에 남으면 본 모니터로
     window.events.closing += api.on_closing
     webview.start()
 
