@@ -2910,6 +2910,36 @@ class Api:
             self._finals_undo = None
         return {"count": done, "skipped": len(skipped)}
 
+    # ---------- 자동 고치기(검토·내보내기) ----------
+    @safe
+    def finals_tidy_view(self, gid, item):
+        return {"students": self._rec().finals_tidy_view(gid, item)}
+
+    @safe
+    def finals_tidy(self, gid, item, picks, req_id=None):
+        self._editable()
+        done = self._req_done(req_id)
+        if done:
+            return done
+        if not picks:
+            raise db.DbError("고칠 학생이 없습니다.")
+        n, undo = self._rec().finals_tidy(gid, item, picks)
+        self._tidy_undo = {"year": config.load()["current_year"], "gid": gid, "item": item, "undo": undo}
+        return self._req_save(req_id, {"count": n})
+
+    @safe
+    def finals_tidy_undo(self):
+        """바로 앞의 자동 고치기를 되돌린다(그 뒤에 고친 학생은 그대로)."""
+        self._editable()
+        u = getattr(self, "_tidy_undo", None)
+        if not u or u["year"] != config.load()["current_year"]:
+            raise db.DbError("되돌릴 자동 고치기가 없습니다.")
+        try:
+            done, skipped = self._rec().undo_tidy(u["gid"], u["item"], u["undo"])
+        finally:
+            self._tidy_undo = None
+        return {"count": done, "skipped": len(skipped)}
+
     # ---------- 자료 Inbox ----------
     def _ib(self) -> Inbox:
         return Inbox(self._db())

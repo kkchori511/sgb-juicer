@@ -80,6 +80,15 @@ def _pattern(t):
 BAD_CHAR = re.compile(r"[^가-힣A-Za-z0-9 \n\r.,'()\-~%:/?!]")
 
 
+# 띄어쓰기(사용자 지정 2026-12-18): 생기부는 들여쓰기·두 칸 띄어쓰기를 쓰지 않는다.
+# 줄 맨 앞 띄어쓰기(한 칸 포함)와 두 칸 이상 이어진 띄어쓰기를 한 덩어리로 형광펜. app.js의 BAN_SPACE와 같아야 한다.
+BAD_SPACE = re.compile(r"(?<![^\n\r]) +| {2,}")
+
+
+def space_repl(text, start):
+    return "지우기" if start == 0 or text[start - 1] in "\n\r" else "한 칸으로"
+
+
 def char_repl(ch):
     if ch in "‘’“”\"`´′″＇＂":
         return "작은따옴표(')로"
@@ -92,6 +101,7 @@ def find(text, lib=None):
     """글에서 찾은 [(시작, 끝, 찾은 글, 대체 표현)] — 겹치면 긴 것 우선. 쓰면 안 되는 글자도 한 글자씩."""
     lib = load() if lib is None else lib
     hits = [(m.start(), m.end(), m.group(0), char_repl(m.group(0))) for m in BAD_CHAR.finditer(text or "")]
+    hits += [(m.start(), m.end(), m.group(0), space_repl(text, m.start())) for m in BAD_SPACE.finditer(text or "")]
     for e in lib:
         ex = [(m.start(), m.end()) for w in e["except"] for m in re.finditer(re.escape(w), text)]
         for t in e["terms"]:
@@ -111,7 +121,8 @@ def find(text, lib=None):
 CHAR_RULE = ("\n\n[쓰는 글자 — 항상 지킴]\n"
              "- 한글·영문·숫자·띄어쓰기·줄바꿈과 문장부호 . , ' ( ) - ~ % : / ? ! 만 쓴다.\n"
              "- 따옴표는 작은따옴표(')만 쓴다. 큰따옴표(\")·둥근 따옴표(‘ ’ “ ”)는 쓰지 않는다.\n"
-             "- 가운뎃점(·)은 쓰지 않고 쉼표나 '와/과'로 바꾼다. 특수기호(① → ㎝ ※ 등)·한자·이모지도 쓰지 않는다.")
+             "- 가운뎃점(·)은 쓰지 않고 쉼표나 '와/과'로 바꾼다. 특수기호(① → ㎝ ※ 등)·한자·이모지도 쓰지 않는다.\n"
+             "- 띄어쓰기는 한 칸만 쓴다. 줄 앞에 띄어쓰기(들여쓰기)를 넣지 않는다.")
 
 
 def rule():

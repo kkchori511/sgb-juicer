@@ -20,7 +20,8 @@ from app.textutil import count_bytes  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAMPLES = ["‘책’을 읽고 “좋다”고 함", "국어·수학, 1·2학기", "① 발표 → 토론 10㎝ 漢字 😀 끝", 'a"b`c', "줄\n바꿈\r\n끝",
-           "평범한 글(50%), 질문? 감탄! 1/2 ~ 3: 'ok' - 끝.", "탭\t*#@<>[]{}&+=_;ㅋㅋ", ""]
+           "평범한 글(50%), 질문? 감탄! 1/2 ~ 3: 'ok' - 끝.", "탭\t*#@<>[]{}&+=_;ㅋㅋ", "",
+           " 한 칸 들여쓰기", "두  칸과   세 칸", "  줄 앞 두 칸\n 다음 줄\r\n   셋째 줄  ", "끝 칸 ", "평범한 한 칸 띄어쓰기"]
 
 
 def ok(r):
@@ -70,7 +71,13 @@ def test_chars_and_bytes():
                                              ("”", "작은따옴표(')로"), ('"', "작은따옴표(')로"), ('"', "작은따옴표(')로")]
     assert [w for w, _ in hits("국어·수학 ①→㎝漢😀ㅋ*#")] == ["·", "①", "→", "㎝", "漢", "😀", "ㅋ", "*", "#"]
     assert hits("국어·수학")[0][1] == "쉼표나 '와/과'로"
-    assert "[쓰는 글자" in banned.rule()
+    assert "[쓰는 글자" in banned.rule() and "띄어쓰기는 한 칸만" in banned.rule()
+    # 띄어쓰기(사용자 지정 2026-12-18): 줄 앞(한 칸 포함)은 지우기, 두 칸 이상은 한 칸으로, 한 칸·줄 끝 한 칸은 그대로
+    assert hits("평범한 한 칸 띄어쓰기 끝 ") == []
+    assert hits(" 들여쓰기") == [(" ", "지우기")]
+    assert hits("두  칸과   세 칸") == [("  ", "한 칸으로"), ("   ", "한 칸으로")]
+    assert hits("첫 줄\n  둘째 줄\r\n 셋째") == [("  ", "지우기"), (" ", "지우기")]
+    assert hits("끝에 두 칸  ") == [("  ", "한 칸으로")]
     # 바이트: UTF-8 + 줄바꿈 2
     assert count_bytes("가a 1") == 6
     assert count_bytes("·") == 2 and count_bytes("‘’") == 6 and count_bytes("①漢") == 6 and count_bytes("😀") == 4
@@ -85,10 +92,11 @@ def test_js_same_rules():
         return
     js = open(os.path.join(ROOT, "app", "web", "app.js"), encoding="utf-8").read()
     pick = lambda pat: re.search(pat, js, re.S).group(0)
-    code = "\n".join([pick(r"const BAN_CHAR = [^\n]+"), pick(r"const banCharRepl = [^\n]+"), pick(r"const UTF8 = [^\n]+"),
+    code = "\n".join([pick(r"const BAN_CHAR = [^\n]+"), pick(r"const banCharRepl = [^\n]+"), pick(r"const BAN_SPACE = [^\n]+"), pick(r"const banSpaceRepl = [^\n]+"), pick(r"const UTF8 = [^\n]+"),
                       pick(r"function bytesOf\(t\) \{.*?\n  \}"),
                       "const S = JSON.parse(process.argv[1]);",
-                      "console.log(JSON.stringify(S.map((t) => [[...t.matchAll(BAN_CHAR)].map((m) => [m[0], banCharRepl(m[0])]), bytesOf(t)])));"])
+                      "const hit = (t) => [...[...t.matchAll(BAN_CHAR)].map((m) => [m.index, m[0], banCharRepl(m[0])]), ...[...t.matchAll(BAN_SPACE)].map((m) => [m.index, m[0], banSpaceRepl(t, m.index)])].sort((x, y) => x[0] - y[0]).map((h) => [h[1], h[2]]);",
+                      "console.log(JSON.stringify(S.map((t) => [hit(t), bytesOf(t)])));"])
     out = json.loads(subprocess.run([node, "-e", code, json.dumps(SAMPLES)], capture_output=True, text=True, check=True).stdout)
     want = [[[[h[2], h[3]] for h in banned.find(t, [])], count_bytes(t)] for t in SAMPLES]
     assert out == want, (out, want)
