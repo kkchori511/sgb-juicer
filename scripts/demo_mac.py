@@ -147,9 +147,10 @@ def seed():
                      ("20306", "교실 화분 가꾸기 봉사를 하며 물 주는 당번표를 만들었다.")):
         rec(hr, "autonomy", sno, txt, "교내 봉사", "", ["봉사"])
     # 최종안·마감: 완료(초록)·마감(파랑)·입력 중(노랑)이 섞여 보이게
-    ok(api.edit_final(hr, "career", "20303", "진로 독서 감상문을 쓰고 친구들과 생각을 나누며 관심 분야를 넓힘."), "최종안")
+    # 띄어쓰기·따옴표 예시(v1.1.16 형광펜·🧹 자동 고치기 확인용, 20303은 마감 학생)
+    ok(api.edit_final(hr, "career", "20303", "진로 독서 감상문을 쓰고  친구들과 생각을 나누며 관심 분야를 넓힘 ."), "최종안")
     ok(api.set_closed(hr, "career", "20303", True), "마감")
-    ok(api.edit_final(hr, "career", "20304", "진로 캠프에서 팀 과제를 이끌며 협업 능력을 보임."), "최종안")
+    ok(api.edit_final(hr, "career", "20304", "진로 캠프에서   팀 과제를 이끌며 “협업” 능력을 보임.\n 캠프 뒤 소감을 \t발표함. "), "최종안")
     ok(api.edit_final(math, "subject", "20302", "수학 교양서를 읽고 함수의 활용 사례를 발표함."), "최종안")
     ok(api.set_closed(math, "subject", "20302", True), "마감")
     ok(api.set_active(sci, ["20402"], False), "비활성")
@@ -157,7 +158,7 @@ def seed():
     math2 = ok(api.add_group({"kind": "subject", "name": "공통수학2", "semester": 2}), "과목")["id"]
     ok(api.roster_apply(math2, mine[:5] + others, "add"), "명렬")
     ok(api.update_group(math2, {"pair_id": math, "pair_total": 1500}), "합산 연결")
-    ok(api.edit_final(math, "subject", "20301", "다항식의 연산 원리를 친구에게 설명하며 개념을 정리함."), "최종안")
+    ok(api.edit_final(math, "subject", "20301", "다항식의 연산 원리를 친구에게 설명하며  개념을 정리함.\n  ‘곱셈 공식’을 스스로 증명함."), "최종안")
     ok(api.edit_final(math2, "subject", "20301", "경우의 수 단원에서 문제를 스스로 만들어 풀이를 발표함."), "최종안")
     # 활동 개요(자율·진로)와 성취기준(공통수학1): 기록 없는 학생 '기준 자료로 생성' 확인용
     ok(api.outline_save(hr, "autonomy", "3월 학급 자치회 구성 — 학급 규칙 정하기, 1인 1역할 정하기\n4월 과학의 날 행사 — 탐구 포스터 제작, 발표\n6월 학교 축제 — 학급 부스 기획·운영\n9월 학교폭력 예방 캠페인 — 표어 만들기, 캠페인 활동", "붙여넣기"), "활동 개요")
