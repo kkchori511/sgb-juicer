@@ -6,6 +6,7 @@
 ## 지금 상태
 
 - 작업 브랜치: `feature/v0.19` (원격과 같음). 원격에 `main` 브랜치는 없다. 깃허브 기본 브랜치를 `feature/v0.19`로 바꿈(12-18).
+- **12-18 마무리(devbox)**: 데모 자료에 띄어쓰기·따옴표 예시(`scripts/demo_mac.py`, 커밋 `b718d6d`): 진로 20303(마감)·20304, 수학 세특 20301 최종안에 두 칸·세 칸 띄어쓰기, 줄 앞 띄어쓰기, Tab, 줄 끝 띄어쓰기, 둥근 따옴표 → 검토·내보내기 '진로활동'에서 [🧹 자동 고치기] 2명이 나옴. 맥북 데모를 devbox에서 띄움: `ssh macbook`으로 `osascript`가 Terminal에 `demo_mac.py` 실행(끄기 `pkill -f scripts/demo_mac.py`). 브랜치 정리: `fix/edits`(옛 v0.1 기준)·`fix/esc-close`·`fix/space-check`·`fix/demo-space`·`release/*` 모두 지움. **주의: 예전 기본 브랜치가 `feature/v0.1`이라 새로 clone하면 옛 코드가 받아졌음** — 지금은 기본 브랜치를 바꿔 해결.
 - **v1.1.16 (2026-12-18 devbox, PR #3 → `feature/v0.19` push·태그)**: 사용자 요청 ① 띄어쓰기 형광펜: 줄 맨 앞 띄어쓰기(한 칸 포함)·두 칸 이상 띄어쓰기를 한 덩어리로(`app.js` `BAN_SPACE`·`banSpaceRepl` = `banned.BAD_SPACE`·`space_repl`, `test_banned`가 node로 대조), 띄어쓰기는 hit에 `label`(줄 앞 띄어쓰기/두 칸 이상 띄어쓰기)을 달아 title·경고 요약에 씀. `CHAR_RULE`에 '띄어쓰기는 한 칸만, 줄 앞 띄어쓰기 없음'. ② 검토·내보내기 [🧹 자동 고치기](`openTidy`): `textutil.tidy_text` 순서 Tab→한 칸, 큰/둥근 따옴표→', 줄 앞 띄어쓰기, `. , ? ! )` 앞 띄어쓰기(: ~ 는 뺌), 두 칸 이상→한 칸, 줄 끝 띄어쓰기. `finals_tidy_view`(활성 학생, 마감 포함) → `finals_tidy`(picks에 미리보기 글 `before`, 다르면 전부 취소, req_id) → `finals_tidy_undo`(그 뒤 고친 학생 제외). **마감 학생도 고치고 마감은 유지**(사용자 지정, 평소 잠금의 예외). 가운뎃점·유의어는 자동으로 안 고침. 시험 `tests/test_tidy.py`, jsdom 화면 흐름 13개. 사용자 지시로 데모 확인 없이 릴리스.
 - **v1.1.15 (2026-12-18 devbox, `feature/v0.19` push·태그 → Actions 빌드·릴리스 성공)**: 사용자 요청 '팝업 창을 Esc로 닫기'. `app.js` 공용 keydown(closeSheet 아래): 창을 직접 닫지 않고 그 창의 버튼을 대신 누름 — 📋 최근 추가 요구 사항 상자(열려 있으면 먼저) → 확인 창 `#modal`([취소], 없으면 [확인], 비활성이면 안 누름) → 시트(`sheetDismissBtn`: 글자 '닫기'·'취소'·'나중에', 머리·바닥 줄 우선). 저장 안 됨 확인·Promise 기다리는 창이 그대로 돎. 제외: `#wizard`(첫 실행·새 학년도), `#aiProg` 진행 중, 한글 조합 중(isComposing), 이미 처리된 키(defaultPrevented). 기존 Esc(그림 크게 보기·파일 불러오기 상자·항목 고르기)는 capture·stopPropagation이라 먼저 처리됨. PR #2로 `feature/v0.19`에 합침. 확인: jsdom + 임시 다리 서버(실제 Api)로 시나리오 18개, run_all 58/59 (test_records는 리눅스 클립보드 미지원, 수정 전에도 실패). 도움말 '한눈에 보기'에 Esc 한 줄.
 - **작성 칸 높이 맞춤(2026-12-15 Mac)**: 제보 '항목별 기록에서 AI 결과를 [고쳐서 확정]할 때 긴 글이면 작성 칸에 스크롤이 생김'. `draftBox` 칸이 `rows:5` 고정이었음 → `fitFinalTa(ta, 120)`(글 높이 + 한 줄, 넣기·입력·폭 변화 때 다시 맞춤). 사용자가 Mac 데모로 스크롤 없음 확인. 확인용 데모 `scripts/demo_showcase.py`: 개발 폴더 `showcase/`(git 제외, 없으면 make_showcase로 만듦)를 임시 복사해 실행, 복사본에만 시험용 키·모델, 가짜 AI(500자), `seed_fix()`로 **수정 상황에 맞는 확인용 자료**를 넣음(지금: 대수 세특 20401 '데모: 긴 AI 결과', 956바이트 AI 후보). 안내는 첫 화면부터 경로를 적는다.
@@ -45,6 +46,7 @@
 
 v1.1.16:
 - [ ] 실제 앱 화면: 띄어쓰기 형광펜 모양(빈칸에 칠한 노란색이 잘 보이는지), [🧹 자동 고치기] 표 모양·되돌리기.
+- [ ] 맥북 데모(띄어쓰기 예시 자료)를 띄웠으나 사용자 확인 결과는 아직 못 받음.
 
 v1.1.15:
 - [ ] 실제 앱 창에서 Esc: 📋 상자·프롬프트 마법사 고르기 창(코드로만 확인), 사전 편집 고친 뒤 Esc → 물음(v1.1.15).
