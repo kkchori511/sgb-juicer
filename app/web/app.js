@@ -741,6 +741,32 @@
   }
   function closeSheet() { $('sheet').hidden = true; $('sheetBox').innerHTML = ''; }
 
+  // Esc로 팝업 닫기(사용자 지정 2026-12-18): 창을 바로 닫지 않고 그 창의 [닫기]·[취소]를 대신 누른다
+  // (저장 안 됨 확인·기다리는 동작이 그대로 돌게). 위에 뜬 것부터: 📋 상자 → 확인 창 → 시트.
+  // 첫 실행·새 학년도 마법사(#wizard)와 AI 진행 중 창은 건드리지 않는다. 닫기 버튼이 없는 시트도 그대로.
+  const DISMISS_TEXT = ['닫기', '취소', '나중에'];
+  function shown(b) { return !b.disabled && !b.hidden && b.offsetParent !== null; }
+  function sheetDismissBtn() {
+    const cands = [...$('sheetBox').querySelectorAll('button')].filter((b) => DISMISS_TEXT.includes(b.textContent.trim()) && shown(b));
+    return cands.find((b) => b.closest('.sheet-head, .sheet-foot')) || cands[cands.length - 1] || null;
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+    if ($('aiProg') && !$('aiProg').hidden) return;
+    if (!$('modal').hidden) {
+      e.preventDefault();
+      const hist = $('modal').querySelector('.extra-hist-btn[aria-expanded="true"]');
+      if (hist) { hist.click(); return; }
+      const b = !$('modalCancel').hidden ? $('modalCancel') : $('modalOk');
+      if (!b.disabled) b.click();
+      return;
+    }
+    if (!$('sheet').hidden) {
+      const b = sheetDismissBtn();
+      if (b) { e.preventDefault(); b.click(); }
+    }
+  });
+
   // ---------- 상단 바·메뉴 ----------
   // fromHistory: 마우스 뒤로·앞으로 버튼으로 온 경우(화면 기록을 새로 쌓지 않음)
   function showPanel(name, fromHistory) {
