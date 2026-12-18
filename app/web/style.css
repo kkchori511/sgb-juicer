@@ -2571,3 +2571,8 @@ tr.row-skip td { opacity: .55; }
 /* 긴 글을 쓰는 칸(항목별 기록·최종안, 태그별 기록): 끝 너머로 더 스크롤해 마지막 상자가 칸 맨 위에 딱 붙을 때까지(높이는 app.js tailRoom이 계산, 2026-12-15) */
 .rec-records:not(.folded)::after, .rec-final:not(.folded-all)::after, .tv-main::after { content: ''; display: block; height: var(--tail, 0px); }
 @media (max-aspect-ratio: 1/1) { .rec-final:not(.folded-all)::after { display: none; } } /* 위아래로 쌓을 때는 최종안이 위라 아래 기록 끝에만 */
+
+/* 🧹 자동 고치기 미리보기(2026-12-18): 지금/고친 뒤 글은 띄어쓰기·줄바꿈 그대로 */
+.tidy-tbl td { vertical-align: top; }
+.tidy-tbl td:nth-child(-n+4) { white-space: nowrap; }
+.tidy-txt { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 220px; font-size: 13px; line-height: 1.6; }

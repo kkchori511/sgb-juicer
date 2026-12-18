@@ -7,7 +7,7 @@ import json
 import re
 
 from .db import ClosedError, ConflictError, DbError, YearDb
-from .textutil import count_bytes
+from .textutil import count_bytes, tidy_text
 
 HOMEROOM_ITEMS = ("autonomy", "career", "behavior")
 ITEM_LABEL = {"autonomy": "자율활동", "career": "진로활동", "behavior": "행동특성 및 종합의견", "subject": "세특", "club": "동아리활동"}
@@ -726,6 +726,64 @@ class Records:
                               (p["text"], p["source"], p["meta"], p["stale"], int(gid), item, sno))
                 if u.get("confirmed_now") and u.get("rid"):  # 이 일괄로 확정 표시한 기록은 확정 전으로(글은 그대로)
                     c.execute("UPDATE records SET confirmed=0, confirmed_at=NULL WHERE id=? AND content=?", (int(u["rid"]), u["now"]))
+                done += 1
+        return done, skipped
+
+    def finals_tidy_view(self, gid, item):
+        """자동 고치기 미리보기: 최종안에 고칠 곳이 있는 학생(비활성 제외, 마감 포함)."""
+        self.slot(gid, item)
+        finals = {f["student_no"]: f for f in self.d.q("SELECT student_no, text, closed FROM finals WHERE group_id=? AND item=?", (int(gid), item))}
+        out = []
+        for m in self.d.members(gid):
+            f = finals.get(m["student_no"])
+            if not m["active"] or not f or not f["text"]:
+                continue
+            new, n = tidy_text(f["text"])
+            if new == f["text"]:
+                continue
+            out.append({"student_no": m["student_no"], "name": m["name"], "grade": m["grade"], "class_no": m["class_no"], "number": m["number"],
+                        "closed": bool(f["closed"]), "before": f["text"], "after": new, "count": n,
+                        "bytes_before": count_bytes(f["text"]), "bytes_after": count_bytes(new)})
+        out.sort(key=lambda r: r["student_no"])
+        return out
+
+    def finals_tidy(self, gid, item, picks):
+        """picks: [{student_no, before}] — 미리보기에서 본 글 그대로인 학생만 고친다. 전부 하거나 전부 취소.
+        마감한 학생도 고친다(사용자 지정 2026-12-18: 뜻이 바뀌지 않는 기계적 정리, 마감 표시는 그대로). 되돌리기용 [{student_no, prev, now}]."""
+        self.slot(gid, item)
+        active = {m["student_no"]: m for m in self.d.members(gid) if m["active"]}
+        seen, undo = set(), []
+        with self.d.tx() as c:
+            for p in picks:
+                sno = str(p.get("student_no") or "")
+                if sno in seen:
+                    raise DbError("같은 학생이 두 번 들어 있습니다.")
+                seen.add(sno)
+                if sno not in active:
+                    raise DbError(f"고칠 수 없는 학생입니다({sno}): 명렬에 없거나 비활성입니다.")
+                cur = c.execute("SELECT text FROM finals WHERE group_id=? AND item=? AND student_no=?", (int(gid), item, sno)).fetchone()
+                if not cur or cur["text"] != p.get("before"):
+                    raise DbError(f"{active[sno]['name']}: 최종안이 바뀌었습니다. 창을 다시 열어 주세요.")
+                new, _ = tidy_text(cur["text"])
+                if new == cur["text"]:
+                    continue
+                c.execute("UPDATE finals SET text=?, updated_at=datetime('now','localtime') WHERE group_id=? AND item=? AND student_no=?",
+                          (new, int(gid), item, sno))
+                undo.append({"student_no": sno, "prev": cur["text"], "now": new})
+        return len(undo), undo
+
+    def undo_tidy(self, gid, item, undo):
+        """자동 고치기 되돌리기: 그 뒤로 최종안을 고치지 않은 학생만(마감 여부와 상관없이) 원래 글로."""
+        self.slot(gid, item)
+        done, skipped = 0, []
+        with self.d.tx() as c:
+            for u in undo:
+                cur = c.execute("SELECT text FROM finals WHERE group_id=? AND item=? AND student_no=?", (int(gid), item, u["student_no"])).fetchone()
+                if not cur or cur["text"] != u["now"]:
+                    skipped.append(u["student_no"])
+                    continue
+                c.execute("UPDATE finals SET text=?, updated_at=datetime('now','localtime') WHERE group_id=? AND item=? AND student_no=?",
+                          (u["prev"], int(gid), item, u["student_no"]))
                 done += 1
         return done, skipped
 

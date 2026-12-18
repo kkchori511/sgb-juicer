@@ -171,11 +171,19 @@
   // 쓸 수 있는 글자 밖은 한 글자씩 형광펜(app/banned.py BAD_CHAR·char_repl과 같은 규칙)
   const BAN_CHAR = /[^가-힣A-Za-z0-9 \n\r.,'()\-~%:/?!]/gu;
   const banCharRepl = (ch) => ("‘’“”\"`´′″＇＂".includes(ch) ? "작은따옴표(')로" : '·ㆍ･・•∙'.includes(ch) ? "쉼표나 '와/과'로" : '빼거나 한글로');
+  // 띄어쓰기(사용자 지정 2026-12-18): 줄 맨 앞 띄어쓰기(한 칸 포함)와 두 칸 이상 띄어쓰기를 한 덩어리로(app/banned.py BAD_SPACE·space_repl과 같은 규칙)
+  const BAN_SPACE = /(?<![^\n\r]) +| {2,}/g;
+  const banSpaceRepl = (t, a) => (a === 0 || '\n\r'.includes(t[a - 1]) ? '지우기' : '한 칸으로');
   function banFind(text) {
     const hits = [];
     if (!text) return hits;
     BAN_CHAR.lastIndex = 0;
     for (const m of text.matchAll(BAN_CHAR)) hits.push({ a: m.index, b: m.index + m[0].length, word: m[0], repl: banCharRepl(m[0]) });
+    BAN_SPACE.lastIndex = 0;
+    for (const m of text.matchAll(BAN_SPACE)) {
+      const r = banSpaceRepl(text, m.index); // 띄어쓰기는 글자로 안 보이니 이름표(label)로 알림
+      hits.push({ a: m.index, b: m.index + m[0].length, word: m[0], repl: r, label: r === '지우기' ? '줄 앞 띄어쓰기' : '두 칸 이상 띄어쓰기' });
+    }
     BAN.forEach((e) => {
       const ex = [];
       e.except.forEach((w) => { let i = text.indexOf(w); while (i >= 0) { ex.push([i, i + w.length]); i = text.indexOf(w, i + 1); } });
@@ -219,12 +227,12 @@
   }
   function banNodes(text, hits) {
     const out = []; let i = 0;
-    hits.forEach((h) => { if (h.a > i) out.push(text.slice(i, h.a)); out.push(el('mark', { class: 'ban', title: `기재 유의: ${h.word} → ${h.repl || '일반적인 말로'}`, text: text.slice(h.a, h.b) })); i = h.b; });
+    hits.forEach((h) => { if (h.a > i) out.push(text.slice(i, h.a)); out.push(el('mark', { class: 'ban', title: `기재 유의: ${h.label || h.word} → ${h.repl || '일반적인 말로'}`, text: text.slice(h.a, h.b) })); i = h.b; });
     if (i < text.length) out.push(text.slice(i));
     return out;
   }
   function banMark(node, text) { const hits = banFind(text); if (hits.length) node.replaceChildren(...banNodes(text, hits)); }
-  const banSummary = (hits) => [...new Map(hits.map((h) => [h.word, `${h.word} → ${h.repl || '일반적인 말로'}`])).values()];
+  const banSummary = (hits) => [...new Map(hits.map((h) => [h.label || h.word, `${h.label || h.word} → ${h.repl || '일반적인 말로'}`])).values()];
   // 입력 칸(최종안·태그별 기록): 칸을 벗어나 있으면 형광펜이 든 '보기'를 보여 주고, 누르면 입력 칸으로(고치는 동안은 표시 없음). 아래에 경고 줄
   // 맞춤법 검사(바른한글): 기본 브라우저로 검사기를 열고 원문 칸에 글을 채운다. [검사하기]는 교사가 누른다
   const SPELL_TIP = '기본 브라우저로 바른한글(부산대 맞춤법 검사기, 이전 버전 화면)에 이 글을 보내 검사 결과를 바로 엽니다(클립보드에도 복사). 글은 검사기 사이트로 가고 브라우저 방문 기록에 남습니다(글 속 이름도 함께 감).';
@@ -5298,6 +5306,50 @@
     $('expCopyBtn').textContent = '클립보드 복사';
     $('expXlsxBtn').textContent = 'xlsx 저장';
   }
+  // 🧹 자동 고치기(사용자 지정 2026-12-18): 지금 항목 최종안의 띄어쓰기·Tab·따옴표를 한꺼번에 정리(app/textutil.py tidy_text).
+  // 마감한 학생도 고치고 마감 표시는 그대로. 바뀔 학생을 먼저 보여 주고, 고친 직후 [되돌리기] 한 번.
+  async function openTidy() {
+    const s = R.slots.find((x) => slotKey(x) === E.slotKey);
+    if (!s) return;
+    const r = await call('finals_tidy_view', s.group_id, s.item);
+    if (!r) return;
+    const studs = r.students;
+    if (!studs.length) { alertBox('고칠 곳이 있는 최종안이 없습니다.'); return; }
+    // 지금 글에서 고칠 곳(형광펜 규칙 중 띄어쓰기·따옴표·Tab)만 칠한다. 줄 끝 한 칸·문장부호 앞 띄어쓰기는 칠하지 않음
+    const mark = (text) => { const n = el('div', { class: 'tidy-txt' }); n.textContent = text; const hits = banFind(text).filter((h) => h.label || h.word === '\t' || h.repl === "작은따옴표(')로"); if (hits.length) n.replaceChildren(...banNodes(text, hits)); return n; };
+    openSheet((box) => {
+      box.style.width = 'min(1100px, 96vw)';
+      const nClosed = studs.filter((x) => x.closed).length;
+      const t = el('table', { class: 'tbl tidy-tbl' });
+      t.appendChild(el('tr', {}, ['학번', '이름', '고칠 곳', '바이트', '지금 최종안', '고친 뒤'].map((h) => el('th', { text: h }))));
+      studs.forEach((x) => t.appendChild(el('tr', {}, [
+        el('td', { text: x.student_no }),
+        el('td', {}, [x.name, x.closed ? el('span', { class: 'muted', text: ' (마감)' }) : null]),
+        el('td', { text: `${x.count}곳` }),
+        el('td', { text: `${x.bytes_before} → ${x.bytes_after}` }),
+        el('td', {}, [mark(x.before)]),
+        el('td', {}, [el('div', { class: 'tidy-txt', text: x.after })])])));
+      const goBtn = el('button', { type: 'button', class: 'primary', text: `${studs.length}명 고치기` });
+      goBtn.addEventListener('click', () => runOnce(goBtn, '고치는 중…', async (reqId) => {
+        const picks = studs.map((x) => ({ student_no: x.student_no, before: x.before }));
+        const res = await afterFinalSaved(() => mutate('finals_tidy', s.group_id, s.item, picks, reqId));
+        if (!res) return;
+        closeSheet();
+        loadExport();
+        actionToast(`${res.count}명 최종안을 고쳤습니다.`, '되돌리기', async () => {
+          const u = await mutate('finals_tidy_undo');
+          if (!u) return;
+          toast(`${u.count}명 되돌렸습니다.${u.skipped ? ` 그 뒤 고친 ${u.skipped}명은 그대로 두었습니다.` : ''}`, 5000);
+          loadExport();
+        }, 30000);
+      }));
+      box.append(el('div', { class: 'sheet-head' }, [el('h2', { text: '🧹 자동 고치기' }), el('span', { class: 'muted', text: `${s.label} / 고칠 곳이 있는 학생 ${studs.length}명${nClosed ? `(마감 ${nClosed}명 포함)` : ''}` })]),
+        el('div', { class: 'sheet-body' }, [
+          el('p', { class: 'hint', text: '뜻이 바뀌지 않는 정리만 합니다: Tab → 한 칸, 큰따옴표·둥근 따옴표 → 작은따옴표(\'), 줄 맨 앞·맨 끝 띄어쓰기와 문장부호(. , ? ! )) 앞 띄어쓰기 지우기, 두 칸 이상 띄어쓰기 → 한 칸. 마감한 학생도 고치며 마감은 그대로입니다. 고친 직후 [되돌리기]로 원래대로 돌릴 수 있습니다.' }),
+          el('div', { class: 'tbl-wrap' }, [t])]),
+        el('div', { class: 'sheet-foot' }, [el('span', { class: 'spacer' }), el('button', { type: 'button', text: '취소', onclick: closeSheet }), goBtn]));
+    });
+  }
   async function loadExport() {
     const s = R.slots.find((x) => slotKey(x) === E.slotKey);
     const box = $('expTable');
@@ -10240,6 +10292,7 @@
     ['expScopeRows', 'expOrder', 'expCombine'].forEach((id) => $(id).addEventListener('change', loadExport));
     $('expSlot').addEventListener('change', (e) => { E.slotKey = e.target.value; loadExport(); });
     $('expSplit').addEventListener('change', (e) => { try { localStorage.setItem('sgb_exp_split', e.target.value); } catch (er) { /* 무시 */ } });
+    $('expTidyBtn').addEventListener('click', openTidy);
     $('expCopyBtn').addEventListener('click', () => doExport('copy'));
     $('expXlsxBtn').addEventListener('click', () => doExport('xlsx'));
     const addTag = async () => { if (await mutate('add_tag', $('tagNew').value)) { $('tagNew').value = ''; renderTags(); } };
